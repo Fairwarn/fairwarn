@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 360" width="512" height="360" role="img" aria-labelledby="title">
+  <title id="title">Fairwarn stacked lockup (dark background)</title>
+  <g id="symbol" transform="translate(156 16) scale(0.78)">
+    <path fill="#F5EFE4" d="M 57 34 H 220 L 178 76 H 57 A 21 21 0 0 1 57 34 Z"/>
+    <rect x="36" y="107" width="112" height="42" rx="21" fill="#F5EFE4"/>
+    <rect x="36" y="180" width="60" height="42" rx="21" fill="#F5EFE4"/>
+    <circle cx="196" cy="128" r="23" fill="#F59E0B"/>
+  </g>
+  <g id="wordmark">
+    <text x="256" y="308" text-anchor="middle" fill="#F5EFE4" font-family="Inter, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="88" font-weight="700" letter-spacing="-3">Fairwarn</text>
+  </g>
+</svg>

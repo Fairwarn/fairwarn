@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">Fairwarn symbol (colour, light background)</title>
+  <g id="symbol">
+    <path fill="#141820" d="M 57 34 H 220 L 178 76 H 57 A 21 21 0 0 1 57 34 Z"/>
+    <rect x="36" y="107" width="112" height="42" rx="21" fill="#141820"/>
+    <rect x="36" y="180" width="60" height="42" rx="21" fill="#141820"/>
+    <circle cx="196" cy="128" r="23" fill="#D97706"/>
+  </g>
+</svg>
