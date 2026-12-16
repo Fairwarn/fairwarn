@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+if [[ -x "$ROOT_DIR/.venv/bin/python" ]]; then
+    PYTHON="$ROOT_DIR/.venv/bin/python"
+elif [[ -n "${VIRTUAL_ENV:-}" && -x "${VIRTUAL_ENV}/bin/python" ]]; then
+    PYTHON="${VIRTUAL_ENV}/bin/python"
+else
+    PYTHON="$(command -v python3)"
+fi
+
+TMP_DIST="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIST"' EXIT
+
+"$PYTHON" -m pytest
+"$PYTHON" -m ruff check .
+"$PYTHON" -m ruff format --check .
+"$PYTHON" -m build --no-isolation --outdir "$TMP_DIST"
+
+echo "ALL CHECKS PASSED"
