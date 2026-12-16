@@ -16,8 +16,7 @@ def check_tls(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
     findings = []
     https = snapshot.https
     probe = snapshot.http_probe
-    # A status code means the probe got a response; transport failures leave it None.
-    probe_ok = probe is not None and probe.status_code is not None
+    probe_ok = probe is not None and probe.is_assessable and probe.final_url is not None
 
     if _https_transport_failed(snapshot) and probe_ok:
         evidence = (
@@ -25,7 +24,7 @@ def check_tls(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
             f"HTTP GET succeeded with status {probe.status_code}"
         )
         findings.append(make_finding(catalog["https-unavailable"], "confirmed", evidence))
-    if probe_ok and urlsplit(probe.final_url or "").scheme != "https":
+    if probe_ok and urlsplit(probe.final_url).scheme == "http":
         evidence = (
             f"{probe.requested_url} ended at {probe.final_url} with status "
             f"{probe.status_code} (no redirect to HTTPS)"

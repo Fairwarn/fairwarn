@@ -95,3 +95,12 @@ def test_takeaway_branches_and_quote_coverage():
     html = render_html(replace(base, findings=(second, base.findings[0]), quote=quote))
     assert "Covers: Title, Second" in html
     assert "a priced quote is included below" in html
+
+
+def test_redirect_limit_is_explained_in_executive_takeaway():
+    base = replace(report(), collection_warnings=("HTTPS: Redirect limit reached",))
+    for findings in (base.findings, ()):
+        html = render_html(replace(base, findings=findings))
+        takeaway = html.split('aria-label="Executive takeaway">', 1)[1].split("</aside>", 1)[0]
+        assert "The homepage could not be assessed" in takeaway
+        assert "redirect loop" in takeaway

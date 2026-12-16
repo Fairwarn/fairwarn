@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from time import monotonic
@@ -21,6 +22,12 @@ from fairwarn.config import (
 )
 from fairwarn.errors import ScanDeadlineError, ScanNetworkError
 from fairwarn.models import DnsRecords, HttpResult, PassiveSnapshot, TlsInfo
+
+_BLOCKED_STATUSES = frozenset({403, 429, 503})
+_HTTP_CERT_ERROR = re.compile(
+    r"\[SSL: CERTIFICATE_VERIFY_FAILED\] certificate verify failed: "
+    r"(.+?)(?: \(_ssl\.c:\d+\))?$"
+)
 
 
 class DnsResolver(Protocol):
@@ -94,11 +101,36 @@ def collect_snapshot(
     if apex_domain is None:
         warnings.append("No known public suffix. Apex SPF and DMARC records were not queried.")
     warnings.extend(f"DNS {key}: {message}" for key, message in dns.errors)
+    certificate_reasons = set()
     if tls.error:
         warnings.append(f"TLS: {tls.error}")
+        if tls.error.startswith(_CERT_ERROR_PREFIX):
+            certificate_reasons.add(
+                tls.verify_reason or tls.error.removeprefix(_CERT_ERROR_PREFIX).strip()
+            )
     for label, result in (("HTTPS", https), ("HTTP probe", http)):
         if result.error:
-            warnings.append(f"{label}: {result.error}")
+            error = result.error
+            if match := _HTTP_CERT_ERROR.fullmatch(error):
+                reason = match[1]
+                if reason not in certificate_reasons:
+                    warnings.append(f"{label}: {_CERT_ERROR_PREFIX} {reason}")
+                    certificate_reasons.add(reason)
+            else:
+                warnings.append(f"{label}: {error}")
+        status = result.status_code
+        if status in _BLOCKED_STATUSES:
+            message = f"{label} returned HTTP {status} (likely WAF or bot block)."
+            if label == "HTTP probe":
+                message += " The redirect to HTTPS could not be assessed."
+            if label == "HTTPS" or https.status_code is None:
+                message += " Homepage header, cookie, and page checks were skipped."
+            warnings.append(message)
+        elif label == "HTTPS" and status is not None and status >= 400:
+            warnings.append(
+                f"HTTPS returned HTTP {status}. "
+                "Homepage header, cookie, and page checks were skipped."
+            )
         if result.body_truncated:
             warnings.append(f"{label}: response body truncated")
     return PassiveSnapshot(

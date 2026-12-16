@@ -65,6 +65,7 @@ def test_scan_outputs_json_and_threshold(monkeypatch, capsys):
     snapshot = SimpleNamespace(
         target_input="https://example.com",
         https=SimpleNamespace(final_url=None),
+        http_probe=None,
         scanned_at_utc=datetime.now(UTC),
         collection_warnings=(),
     )
@@ -102,6 +103,7 @@ def test_output_error(monkeypatch, capsys):
     snapshot = SimpleNamespace(
         target_input="x",
         https=SimpleNamespace(final_url=None),
+        http_probe=None,
         scanned_at_utc=datetime.now(UTC),
         collection_warnings=(),
     )
@@ -110,3 +112,59 @@ def test_output_error(monkeypatch, capsys):
     assert main(["scan", "x", "--output", "/nonexistent/path/report"]) == 2
     captured = capsys.readouterr()
     assert not captured.out and captured.err
+
+
+@pytest.mark.parametrize("redirect_loop", [False, True])
+def test_scan_reports_http_fallback_or_null_final_url(monkeypatch, capsys, redirect_loop):
+    import json
+    from datetime import UTC, datetime
+
+    import fairwarn.cli as cli
+    from fairwarn.models import DnsRecords, HttpHop, HttpResult, PassiveSnapshot
+
+    host = "up.edu.ph" if redirect_loop else "info.cern.ch"
+    https = f"https://{host}/"
+    http = f"http://{host}/"
+    dns = DnsRecords((), (), (), (), (), (), (), ())
+    https_result = HttpResult(
+        https,
+        None,
+        302 if redirect_loop else None,
+        (),
+        (),
+        "",
+        False,
+        (HttpHop(https, 302, https),) if redirect_loop else (),
+        "Redirect limit reached" if redirect_loop else "Connection failed",
+    )
+    http_result = HttpResult(
+        http,
+        None if redirect_loop else http,
+        302 if redirect_loop else 200,
+        (),
+        (),
+        "",
+        False,
+        (HttpHop(http, 302, https),) if redirect_loop else (HttpHop(http, 200, None),),
+        "Redirect limit reached" if redirect_loop else None,
+    )
+    snapshot = PassiveSnapshot(
+        host,
+        https,
+        host,
+        None,
+        datetime.now(UTC),
+        dns,
+        https_result,
+        http_result,
+        None,
+        (),
+    )
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: snapshot)
+
+    assert main(["scan", host, "--format", "json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["final_url"] == (None if redirect_loop else http)
+    ids = {finding["id"] for finding in report["findings"]}
+    assert ("missing-csp" in ids) is not redirect_loop
+    assert "missing-hsts" not in ids

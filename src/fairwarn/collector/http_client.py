@@ -207,12 +207,21 @@ def _fetch_passive_get(
                         if hop < max_hops:
                             current = next_url
                             continue
-                        body, truncated, error = "", False, "Redirect limit reached"
-                    else:
-                        try:
-                            body, truncated, error = _read_body(response, max_bytes)
-                        except httpx.HTTPError as exc:
-                            body, truncated, error = "", False, str(exc)
+                        return HttpResult(
+                            url,
+                            None,
+                            response.status_code,
+                            (),
+                            (),
+                            "",
+                            False,
+                            tuple(hops),
+                            "Redirect limit reached",
+                        )
+                    try:
+                        body, truncated, error = _read_body(response, max_bytes)
+                    except httpx.HTTPError as exc:
+                        body, truncated, error = "", False, str(exc)
                     return HttpResult(
                         url,
                         current,

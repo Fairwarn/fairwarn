@@ -188,7 +188,14 @@ TRIGGERS = [
     ("http-200-stays-on-http", ["http-no-https-redirect"], {"http_probe": HTTP_FALLBACK}),
     (
         "https-down-http-up",
-        ["http-no-https-redirect", "https-unavailable"],
+        [
+            "http-no-https-redirect",
+            "https-unavailable",
+            "missing-csp",
+            "missing-framing-protection",
+            "missing-referrer-policy",
+            "missing-x-content-type-options",
+        ],
         {"https": BROKEN_HTTPS, "http_probe": HTTP_FALLBACK, "tls": None},
     ),
     (
@@ -323,17 +330,25 @@ def test_certificate_verification_failure_routes_to_tls_cert_findings():
         error="Certificate verification failed: certificate has expired",
     )
     result = run_all_checks(snapshot(https=cert_failed, http_probe=HTTP_FALLBACK, tls=tls))
-    assert ids(result) == ["http-no-https-redirect", "tls-cert-expired", "tls-cert-mismatch"]
+    assert ids(result) == [
+        "http-no-https-redirect",
+        "tls-cert-expired",
+        "tls-cert-mismatch",
+        "missing-csp",
+        "missing-framing-protection",
+        "missing-referrer-policy",
+        "missing-x-content-type-options",
+    ]
 
 
-def test_redirect_limit_probe_still_flags_missing_https_redirect():
+def test_redirect_limit_probe_does_not_flag_missing_https_redirect():
     limited = probe(
-        final_url=f"http://{HOST}/next",
+        final_url=None,
         status_code=302,
         error="Redirect limit reached",
         hops=(HttpHop(f"http://{HOST}/", 302, f"http://{HOST}/next"),),
     )
-    assert ids(run_all_checks(snapshot(http_probe=limited))) == ["http-no-https-redirect"]
+    assert run_all_checks(snapshot(http_probe=limited)) == ()
 
 
 @pytest.mark.parametrize(
@@ -528,9 +543,26 @@ def test_cookie_flags_matrix(cookies, expected):
 
 
 def test_cookie_evidence_lists_offending_cookies():
-    result = run_all_checks(snapshot(https=https(set_cookies=("a=1; Secure", "b=2; HttpOnly"))))
+    cookies = (
+        "a=secret; Secure",
+        "b=private; HttpOnly",
+        "c=preference",
+        "empty=; Secure",
+        'quoted=""; Secure',
+        "clearing=old; Max-Age=0; Expires=Wed, 01 Jan 2050 00:00:00 GMT",
+        "negative=old; Max-Age=-1",
+        "epoch=old; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+        "nineties=old; Expires=Mon, 01 Jan 1990 00:00:00 GMT",
+        "millennium=old; Expires=Sat, 01 Jan 2000 00:00:00 GMT",
+        "recent=old; Expires=Sun, 31 May 2026 00:00:00 GMT",
+    )
+    result = run_all_checks(snapshot(https=https(set_cookies=cookies)))
     assert ids(result) == ["insecure-cookie-flags"]
-    assert result[0].evidence == "a=1; Secure\nb=2; HttpOnly"
+    assert result[0].evidence.splitlines() == [
+        "a=<redacted> (missing: HttpOnly)",
+        "b=<redacted> (missing: Secure)",
+        "c=<redacted> (missing: Secure, HttpOnly)",
+    ]
 
 
 def test_mixed_content_evidence_and_clean_variants():
@@ -555,14 +587,14 @@ def test_mixed_content_evidence_and_clean_variants():
 def test_cms_version_exposure_triggers():
     page = (
         '<html><head><meta name="Generator" content="Drupal 10.2.3">'
-        '<script src="https://shop.example/wp-includes/js/jquery.min.js?ver=3.7.1">'
+        '<script src="https://shop.example/wp-includes/js/wp-embed.min.js?ver=6.4.2">'
         "</script></head><body></body></html>"
     )
     result = run_all_checks(snapshot(https=https(body_text=page)))
     assert ids(result) == ["cms-version-exposure"]
     assert result[0].confidence == "likely"
     assert "generator meta: Drupal 10.2.3" in result[0].evidence
-    assert "wp-includes/js/jquery.min.js?ver=3.7.1" in result[0].evidence
+    assert "wp-includes/js/wp-embed.min.js?ver=6.4.2" in result[0].evidence
 
 
 @pytest.mark.parametrize(
@@ -814,3 +846,65 @@ def test_checks_have_zero_network_imports():
 def test_untrusted_certificate(code, reason, expected):
     result = run_all_checks(snapshot(tls=good_tls(verify_code=code, verify_reason=reason)))
     assert ("tls-cert-untrusted" in ids(result)) is expected
+
+
+@pytest.mark.parametrize("status", [403, 404, 429, 503])
+def test_error_responses_are_not_assessed_as_homepages(status):
+    body = GENERATOR_PAGE.body_text + MIXED_PAGE.body_text
+    fields = dict(
+        status_code=status,
+        headers=(("server", "nginx/1.2"), ("strict-transport-security", "max-age=1")),
+        set_cookies=("sid=private",),
+        body_text=body,
+    )
+    blocked_probe = replace(HTTP_FALLBACK, **fields)
+    assert run_all_checks(snapshot(https=https(**fields), http_probe=blocked_probe)) == ()
+    assert run_all_checks(snapshot(https=BROKEN_HTTPS, http_probe=blocked_probe)) == ()
+
+
+@pytest.mark.parametrize("hsts", [(), (("strict-transport-security", "max-age=1"),)])
+def test_plain_http_homepage_gets_scheme_independent_checks(hsts):
+    page = replace(
+        HTTP_FALLBACK,
+        headers=(("server", "Apache/2.4"), *hsts),
+        body_text=GENERATOR_PAGE.body_text + MIXED_PAGE.body_text,
+    )
+    assert set(ids(run_all_checks(snapshot(https=BROKEN_HTTPS, http_probe=page)))) == {
+        "http-no-https-redirect",
+        "https-unavailable",
+        "missing-csp",
+        "missing-framing-protection",
+        "header-version-leak",
+        "missing-referrer-policy",
+        "missing-x-content-type-options",
+        "cms-version-exposure",
+    }
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/wp-content/plugins/learndash/asset.js",
+        "/wp-content/plugins/wordlift/wp-includes/js/asset.js",
+        "/wp-includes/js/jquery/jquery.min.js",
+        "/wp-includes/js/underscore.min.js",
+        "/wp-includes/js/backbone.min.js",
+        "/wp-includes/js/dist/vendor/lodash.min.js",
+        "/wp-includes/js/moment.min.js",
+        "/wp-includes/js/dist/vendor/react-dom.min.js",
+        "/wp-includes/js/dist/vendor/wp-polyfill.min.js",
+        "/asset.js?path=/wp-includes/js/core.js&x=1",
+    ],
+)
+def test_library_and_plugin_versions_are_not_cms_versions(path):
+    separator = "&" if "?" in path else "?"
+    body = f'<script src="{path}{separator}ver=3.7.1"></script>'
+    assert run_all_checks(snapshot(https=https(body_text=body))) == ()
+
+
+@pytest.mark.parametrize(
+    "path", ["/wp-includes/css/dashicons.min.css", "/wordpress/wp-includes/js/dist/blocks.min.js"]
+)
+def test_wordpress_core_asset_version_is_detected_without_generator(path):
+    body = f'<link href="{path}?ver=6.4.2">'
+    assert ids(run_all_checks(snapshot(https=https(body_text=body)))) == ["cms-version-exposure"]

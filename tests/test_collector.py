@@ -160,6 +160,8 @@ def test_redirect_limit_counts_hops(monkeypatch):
     result = http_client.fetch_passive_get(f"http://{HOST}/", max_hops=1)
     assert len(result.hops) == 2
     assert result.error == "Redirect limit reached"
+    assert result.final_url is None
+    assert result.status_code == 302
     assert sum(event[0] == "connect" for event in events) == 2
 
 
@@ -395,3 +397,89 @@ def test_https_default_port_does_not_carry_to_http_probe(monkeypatch):
         http_fetcher=fetch,
     )
     assert urls == ["https://example.com:443/p?q=1", "http://example.com/p?q=1"]
+
+
+@pytest.mark.parametrize("status", [403, 429, 503])
+@pytest.mark.parametrize("https_status", [None, 200, "blocked"])
+def test_snapshot_warns_about_blocked_responses(monkeypatch, status, https_status):
+    fake_network(monkeypatch, [])
+
+    def fetch(url, **kwargs):
+        code = status if url.startswith("http:") or https_status == "blocked" else https_status
+        if code is None:
+            return HttpResult(url, None, None, (), (), "", False, (), "Connection refused")
+        return HttpResult(url, url, code, (), (), "", False, (HttpHop(url, code, None),), None)
+
+    result = collector.collect_snapshot(
+        HOST,
+        dns_resolver=lambda *args: EMPTY_DNS,
+        http_fetcher=fetch,
+        tls_inspector=lambda *args, **kwargs: TlsInfo("TLSv1.3", None, HOST, (), True, None),
+    )
+    warnings = " ".join(result.collection_warnings)
+    assert f"HTTP probe returned HTTP {status} (likely WAF or bot block)" in warnings
+    assert (f"HTTPS returned HTTP {status}" in warnings) is (https_status == "blocked")
+    assert ("homepage header, cookie, and page checks were skipped" in warnings.lower()) is (
+        https_status != 200
+    )
+
+
+@pytest.mark.parametrize(
+    ("host", "apex"),
+    [
+        ("www.gov.uk", "gov.uk"),
+        ("www.bbc.co.uk", "bbc.co.uk"),
+        ("httpbin.org", "httpbin.org"),
+        ("unknown.invalidtld", None),
+    ],
+)
+def test_snapshot_queries_email_records_at_apex(monkeypatch, host, apex):
+    fake_network(monkeypatch, [])
+    calls = []
+
+    def resolve(name, kind, **kwargs):
+        calls.append((name, kind))
+        return []
+
+    def fetch(url, **kwargs):
+        return HttpResult(url, url, 200, (), (), "", False, (HttpHop(url, 200, None),), None)
+
+    monkeypatch.setattr(dns.resolver, "Resolver", lambda: SimpleNamespace(resolve=resolve))
+    result = collector.collect_snapshot(
+        host,
+        http_fetcher=fetch,
+        tls_inspector=lambda *args, **kwargs: TlsInfo("TLSv1.3", None, host, (), True, None),
+    )
+    assert result.apex_domain == apex
+    expected = [(host, "TXT")]
+    if apex:
+        if apex != host:
+            expected.append((apex, "TXT"))
+        expected.append((f"_dmarc.{apex}", "TXT"))
+    assert [(name, kind) for name, kind in calls if kind == "TXT"] == expected
+    assert bool(result.collection_warnings) is (apex is None)
+
+
+def test_duplicate_certificate_verification_warning_is_cleaned(monkeypatch):
+    fake_network(monkeypatch, [])
+    host = "info.cern.ch"
+    reason = "certificate has expired"
+
+    def fetch(url, **kwargs):
+        if url.startswith("https:"):
+            error = (
+                f"[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: {reason}"
+                " (_ssl.c:1029)"
+            )
+            return HttpResult(url, None, None, (), (), "", False, (), error)
+        return HttpResult(url, url, 200, (), (), "", False, (HttpHop(url, 200, None),), None)
+
+    result = collector.collect_snapshot(
+        host,
+        dns_resolver=lambda *args: EMPTY_DNS,
+        http_fetcher=fetch,
+        tls_inspector=lambda *args, **kwargs: TlsInfo(
+            "TLSv1.3", None, host, (), True, f"Certificate verification failed: {reason}"
+        ),
+    )
+    assert result.collection_warnings == (f"TLS: Certificate verification failed: {reason}",)

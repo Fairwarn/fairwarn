@@ -10,7 +10,7 @@ from publicsuffixlist import PublicSuffixList
 from fairwarn.config import ALLOWED_PORTS, DNS_TIMEOUT_SECONDS
 from fairwarn.errors import ScanInputError, ScanNetworkError, SsrfBlockedError
 
-_SUFFIXES = PublicSuffixList(accept_unknown=False)
+_SUFFIXES = PublicSuffixList(accept_unknown=False, only_icann=True)
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII)
 _URL_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE | re.ASCII)
 
@@ -19,7 +19,12 @@ def extract_apex_domain(host: str) -> str | None:
     try:
         ip_address(host)
     except ValueError:
-        return _SUFFIXES.privatesuffix(host)
+        apex = _SUFFIXES.privatesuffix(host)
+        parent = host.removeprefix("www.")
+        if parent != host and apex == host and "." in parent:
+            if _SUFFIXES.publicsuffix(parent) == parent:
+                return parent
+        return apex
     return None
 
 

@@ -64,6 +64,13 @@ def render_html(report: ScanReport) -> str:
             "No issues detected across the passive checks that ran. "
             "Review the passive scope below for what requires an authorized active test."
         )
+    if report.final_url is None and any(
+        "Redirect limit reached" in warning for warning in report.collection_warnings
+    ):
+        takeaway = (
+            "The homepage could not be assessed because the redirect limit was reached "
+            "(possible redirect loop). " + takeaway
+        )
     covered_titles = (
         {
             item.package_id: [f.title for f in findings if f.id in item.finding_ids]

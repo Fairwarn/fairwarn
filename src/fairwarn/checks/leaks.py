@@ -1,5 +1,7 @@
 import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 from fairwarn.checks import make_finding
 from fairwarn.checks.headers import header_values
@@ -9,8 +11,8 @@ _VERSION_RE = re.compile(r"\d+\.\d+")
 
 
 def check_leaks(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
-    response = snapshot.https
-    if response.error is not None or response.status_code is None:
+    response = snapshot.homepage_response
+    if response is None:
         return []
     findings = []
 
@@ -24,8 +26,11 @@ def check_leaks(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
             make_finding(catalog["header-version-leak"], "confirmed", "\n".join(versioned))
         )
 
-    # SameSite=None without Secure is already covered by the missing Secure flag.
-    unflagged = [cookie for cookie in response.set_cookies if cookie_needs_flags(cookie)]
+    unflagged = [
+        evidence
+        for cookie in response.set_cookies
+        if (evidence := cookie_flag_evidence(cookie, snapshot.scanned_at_utc)) is not None
+    ]
     if unflagged:
         findings.append(
             make_finding(catalog["insecure-cookie-flags"], "confirmed", "\n".join(unflagged))
@@ -33,8 +38,32 @@ def check_leaks(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
     return findings
 
 
-def cookie_needs_flags(cookie: str) -> bool:
-    attributes = [part.strip().casefold() for part in cookie.split(";")[1:]]
-    secure = "secure" in attributes
-    httponly = "httponly" in attributes
-    return not secure or not httponly
+def cookie_flag_evidence(cookie: str, scanned_at: datetime) -> str | None:
+    pair, *parts = cookie.split(";")
+    name, separator, value = pair.partition("=")
+    if not separator or not name.strip() or value.strip() in {"", '""'}:
+        return None
+
+    attributes = {}
+    for part in parts:
+        key, _, attribute_value = part.partition("=")
+        attributes[key.strip().casefold()] = attribute_value.strip()
+    max_age = attributes.get("max-age", "")
+    if re.fullmatch(r"-?[0-9]+", max_age):
+        if max_age.startswith("-") or not max_age.strip("0"):
+            return None
+    elif expires := attributes.get("expires"):
+        try:
+            expiry = parsedate_to_datetime(expires)
+        except (TypeError, ValueError, OverflowError):
+            pass
+        else:
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=UTC)
+            if expiry <= scanned_at:
+                return None
+
+    missing = [flag for flag in ("Secure", "HttpOnly") if flag.casefold() not in attributes]
+    if not missing:
+        return None
+    return f"{name.strip()}=<redacted> (missing: {', '.join(missing)})"

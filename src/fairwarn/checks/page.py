@@ -1,15 +1,21 @@
 import re
 from collections.abc import Mapping
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from fairwarn.checks import make_finding
 from fairwarn.models import PassiveSnapshot
 
 _CMS_RE = re.compile(r"wordpress|drupal|joomla", re.IGNORECASE)
 _VERSION_RE = re.compile(r"\d+\.\d+")
-_WP_ASSET_RE = re.compile(r"/wp-(?:content|includes)/", re.IGNORECASE)
-_QUERY_VERSION_RE = re.compile(r"[?&]ver=\d+\.\d+", re.IGNORECASE)
+_WP_ASSET_RE = re.compile(
+    r"(?:^|/)wp-includes/(?:css/.+\.css|js/(?:dist/.+|wp-[^/]+|"
+    r"admin-bar|comment-reply|heartbeat|quicktags|shortcode|utils)(?:\.min)?\.js)$"
+)
+_WP_LIBRARY_RE = re.compile(
+    r"(?:^|/)(?:jquery|underscore|backbone|lodash|moment|react|wp-polyfill|vendor)(?=[/.-]|$)"
+)
+_WP_VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
 
 
 class _PageParser(HTMLParser):
@@ -33,8 +39,8 @@ class _PageParser(HTMLParser):
 
 
 def check_page(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
-    response = snapshot.https
-    if response.error is not None or response.status_code is None or not response.body_text:
+    response = snapshot.homepage_response
+    if response is None or not response.body_text:
         return []
     parser = _PageParser()
     parser.feed(response.body_text)
@@ -64,5 +70,17 @@ def check_page(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
 
 
 def is_versioned_wp_asset(url: str) -> bool:
-    lowered = url.casefold()
-    return bool(_WP_ASSET_RE.search(lowered) and _QUERY_VERSION_RE.search(lowered))
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    path = parts.path.casefold()
+    return bool(
+        _WP_ASSET_RE.search(path)
+        and not {"wp-content", ".."}.intersection(path.split("/"))
+        and not _WP_LIBRARY_RE.search(path)
+        and any(
+            name.casefold() == "ver" and _WP_VERSION_RE.fullmatch(value)
+            for name, value in parse_qsl(parts.query)
+        )
+    )

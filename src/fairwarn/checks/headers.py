@@ -1,5 +1,6 @@
 import re
 from collections.abc import Mapping, Sequence
+from urllib.parse import urlsplit
 
 from fairwarn.checks import make_finding
 from fairwarn.config import HSTS_MIN_MAX_AGE
@@ -10,23 +11,23 @@ _ABSENT = "(absent)"
 
 
 def check_headers(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
-    response = snapshot.https
-    if response.error is not None or response.status_code is None:
+    response = snapshot.homepage_response
+    if response is None:
         return []
     where = response.final_url or response.requested_url
     status = response.status_code
     findings = []
 
-    hsts_values = header_values(response, "strict-transport-security")
-    if not hsts_values:
-        if 200 <= status < 400:
+    if urlsplit(where).scheme == "https":
+        hsts_values = header_values(response, "strict-transport-security")
+        if not hsts_values:
             evidence = f"{where} (status {status}) sent no Strict-Transport-Security header"
             findings.append(make_finding(catalog["missing-hsts"], "confirmed", evidence))
-    else:
-        max_age = parse_max_age(hsts_values)
-        if max_age is not None and max_age < HSTS_MIN_MAX_AGE:
-            evidence = f"Strict-Transport-Security: {hsts_values[0]}"
-            findings.append(make_finding(catalog["weak-hsts"], "confirmed", evidence))
+        else:
+            max_age = parse_max_age(hsts_values)
+            if max_age is not None and max_age < HSTS_MIN_MAX_AGE:
+                evidence = f"Strict-Transport-Security: {hsts_values[0]}"
+                findings.append(make_finding(catalog["weak-hsts"], "confirmed", evidence))
 
     csp_values = header_values(response, "content-security-policy")
     if not csp_values:

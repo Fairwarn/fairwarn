@@ -264,15 +264,14 @@ header-version-leak:
   fix_package: server-hardening
 
 insecure-cookie-flags:
-  title: Cookies are set without Secure or HttpOnly
+  title: Cookies are missing security flags
   category: Cookies
   severity: medium
   whats_wrong: >-
-    At least one cookie set over HTTPS is missing the Secure flag, the HttpOnly flag, or
-    both.
+    At least one cookie is missing the Secure flag, the HttpOnly flag, or both.
   what_could_happen: >-
-    Scripts on the page can read the cookie, and the browser may send it over plain HTTP
-    where the network can capture it.
+    Without HttpOnly, scripts on the page can read the cookie. Without Secure, the
+    browser may send it over plain HTTP where the network can capture it.
   fix_effort: >-
     Add Secure and HttpOnly attributes where the cookies are set. Under an hour for a
     small site.

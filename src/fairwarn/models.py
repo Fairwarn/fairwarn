@@ -53,6 +53,10 @@ class HttpResult:
     hops: tuple[HttpHop, ...]
     error: str | None
 
+    @property
+    def is_assessable(self) -> bool:
+        return self.error is None and self.status_code is not None and 200 <= self.status_code < 400
+
 
 @dataclass(frozen=True)
 class PassiveSnapshot:
@@ -66,6 +70,21 @@ class PassiveSnapshot:
     http_probe: HttpResult | None
     tls: TlsInfo | None
     collection_warnings: tuple[str, ...]
+
+    @property
+    def homepage_response(self) -> HttpResult | None:
+        if self.https.is_assessable:
+            return self.https
+        probe = self.http_probe
+        if (
+            self.https.status_code is None
+            and probe is not None
+            and probe.error is None
+            and probe.status_code is not None
+            and 200 <= probe.status_code < 300
+        ):
+            return probe
+        return None
 
 
 @dataclass(frozen=True)

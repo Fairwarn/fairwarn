@@ -46,7 +46,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         report = ScanReport(
             __version__,
             snapshot.target_input,
-            snapshot.https.final_url,
+            snapshot.https.final_url
+            or (snapshot.http_probe.final_url if snapshot.http_probe else None),
             snapshot.scanned_at_utc,
             "This passive scan inspected public DNS, TLS and homepage responses only.",
             (
