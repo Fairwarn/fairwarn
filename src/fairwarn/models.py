@@ -1,0 +1,159 @@
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Literal
+
+from fairwarn.config import MAX_EVIDENCE_CHARS
+
+Severity = Literal["high", "medium", "low"]
+Confidence = Literal["confirmed", "likely"]
+SEVERITY_RANK: dict[Severity, int] = {"high": 3, "medium": 2, "low": 1}
+
+
+@dataclass(frozen=True)
+class DnsRecords:
+    a: tuple[str, ...]
+    aaaa: tuple[str, ...]
+    mx: tuple[str, ...]
+    txt: tuple[str, ...]
+    apex_txt: tuple[str, ...]
+    caa: tuple[str, ...]
+    dmarc_txt: tuple[str, ...]
+    errors: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class TlsInfo:
+    protocol: str | None
+    not_after_utc: datetime | None
+    subject_cn: str | None
+    san_dns: tuple[str, ...]
+    hostname_matches: bool | None
+    error: str | None
+
+
+@dataclass(frozen=True)
+class HttpHop:
+    url: str
+    status_code: int
+    location: str | None
+
+
+@dataclass(frozen=True)
+class HttpResult:
+    requested_url: str
+    final_url: str | None
+    status_code: int | None
+    headers: tuple[tuple[str, str], ...]
+    set_cookies: tuple[str, ...]
+    body_text: str
+    body_truncated: bool
+    hops: tuple[HttpHop, ...]
+    error: str | None
+
+
+@dataclass(frozen=True)
+class PassiveSnapshot:
+    target_input: str
+    normalized_url: str
+    host: str
+    apex_domain: str | None
+    scanned_at_utc: datetime
+    dns: DnsRecords
+    https: HttpResult
+    http_probe: HttpResult | None
+    tls: TlsInfo | None
+    collection_warnings: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Citation:
+    label: str
+    url: str
+
+
+@dataclass(frozen=True)
+class CheckMeta:
+    id: str
+    title: str
+    category: str
+    severity: Severity
+    whats_wrong: str
+    what_could_happen: str
+    fix_effort: str
+    citations: tuple[Citation, ...]
+    fix_package: str
+
+
+@dataclass(frozen=True)
+class Finding:
+    id: str
+    title: str
+    category: str
+    severity: Severity
+    confidence: Confidence
+    whats_wrong: str
+    what_could_happen: str
+    fix_effort: str
+    evidence: str
+    citations: tuple[Citation, ...]
+    fix_package: str
+
+
+@dataclass(frozen=True)
+class PricePackage:
+    package_id: str
+    name: str
+    summary: str
+    price: Decimal
+
+
+@dataclass(frozen=True)
+class PriceCard:
+    currency: str
+    packages: dict[str, PricePackage]
+
+
+@dataclass(frozen=True)
+class QuoteItem:
+    package_id: str
+    name: str
+    summary: str
+    price: Decimal | None
+    finding_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class QuoteSummary:
+    currency: str
+    items: tuple[QuoteItem, ...]
+    subtotal: Decimal
+    has_unpriced: bool
+
+
+@dataclass(frozen=True)
+class ScanReport:
+    fairwarn_version: str
+    target_url: str
+    final_url: str | None
+    scanned_at_utc: datetime
+    passive_notice: str
+    not_checked: tuple[str, ...]
+    collection_warnings: tuple[str, ...]
+    findings: tuple[Finding, ...]
+    quote: QuoteSummary | None
+
+
+_EVIDENCE_CONTROLS = dict.fromkeys(
+    [*range(9), *range(11, 32), 127, *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
+)
+_TRUNCATED = "… (truncated)"
+
+
+def sanitize_evidence(raw: str, max_chars: int = MAX_EVIDENCE_CHARS) -> str:
+    cleaned = raw.translate(_EVIDENCE_CONTROLS)
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if max_chars < len(_TRUNCATED):
+        return cleaned[: max(0, max_chars)]
+    return cleaned[: max_chars - len(_TRUNCATED)] + _TRUNCATED

@@ -1,0 +1,22 @@
+class FairwarnError(Exception):
+    pass
+
+
+class ScanInputError(FairwarnError):
+    pass
+
+
+class SsrfBlockedError(FairwarnError):
+    pass
+
+
+class ScanNetworkError(FairwarnError):
+    pass
+
+
+class ScanDeadlineError(FairwarnError):
+    pass
+
+
+class PriceCardError(FairwarnError):
+    pass

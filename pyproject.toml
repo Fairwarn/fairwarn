@@ -26,6 +26,7 @@ classifiers = [
 dependencies = [
     "httpx",
     "dnspython",
+    "publicsuffixlist",
     "jinja2",
     "pyyaml",
 ]

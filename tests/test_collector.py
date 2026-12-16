@@ -1,0 +1,372 @@
+import socket
+import ssl
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import dns.exception
+import dns.resolver
+import httpx
+import pytest
+
+import fairwarn.collector as collector
+from fairwarn.collector import dns_client, http_client, net_guard, tls_probe
+from fairwarn.config import MAX_EVIDENCE_CHARS, TOTAL_SCAN_TIMEOUT_SECONDS
+from fairwarn.errors import ScanDeadlineError, ScanInputError, ScanNetworkError, SsrfBlockedError
+from fairwarn.models import DnsRecords, HttpHop, HttpResult, TlsInfo, sanitize_evidence
+
+PUBLIC_IP = "8.8.8.8"
+HOST = "shop.example.co.uk"
+APEX = "example.co.uk"
+EMPTY_DNS = DnsRecords((), (), (), (), (), (), (), ())
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail(f"Unexpected network call: {args!r} {kwargs!r}")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected)
+    monkeypatch.setattr(socket, "socket", unexpected)
+    monkeypatch.setattr(dns.resolver, "Resolver", unexpected)
+
+
+class FakeSocket:
+    def __init__(self, response: bytes, events: list) -> None:
+        self.response = response
+        self.events = events
+
+    def connect(self, address):
+        self.events.append(("connect", address))
+
+    def settimeout(self, timeout):
+        assert timeout > 0
+
+    def send(self, data):
+        self.events.append(("send", bytes(data)))
+        return len(data)
+
+    def recv(self, length):
+        data, self.response = self.response[:length], self.response[length:]
+        return data
+
+    def close(self):
+        pass
+
+    def fileno(self):
+        return -1
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def fake_network(monkeypatch, responses, addresses=None):
+    events = []
+    pending = iter(responses)
+    ips = iter(addresses) if addresses is not None else None
+
+    def resolve(host, port, family, socktype):
+        events.append(("resolve", host, port))
+        address = next(ips) if ips is not None else PUBLIC_IP
+        return [(socket.AF_INET, socktype, 0, "", (address, port))]
+
+    def new_socket(family, kind):
+        assert family == socket.AF_INET
+        assert kind == socket.SOCK_STREAM
+        return FakeSocket(next(pending), events)
+
+    def wrap(context, sock, *, server_hostname):
+        events.append(("sni", server_hostname))
+        return sock
+
+    monkeypatch.setattr(net_guard.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(net_guard.socket, "socket", new_socket)
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", wrap)
+    return events
+
+
+def test_gets_only_authorized_paths_and_pins_each_hop(monkeypatch):
+    target = f"https://{HOST}/a//./page?x=%2f&x=+"
+    redirected_host = "other.example.co.uk"
+    responses = [
+        (
+            b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\nSet-Cookie: no=forward\r\n"
+            b"Location: https://other.example.co.uk/a//./next?z=%2b\r\n\r\n"
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 34\r\nSet-Cookie: a=one\r\n"
+            b"Set-Cookie: a=two\r\n\r\n<script src='/reference'></script>"
+        ),
+    ]
+    events = fake_network(monkeypatch, responses, [PUBLIC_IP, "1.1.1.1"])
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:4444")
+    monkeypatch.setenv("SSL_CERT_FILE", "/missing")
+    original_client = httpx.Client
+
+    def client(**kwargs):
+        assert kwargs["trust_env"] is False
+        assert kwargs["follow_redirects"] is False
+        return original_client(**kwargs)
+
+    monkeypatch.setattr(http_client.httpx, "Client", client)
+    result = http_client.fetch_passive_get(target, max_bytes=8)
+    assert result.status_code == 200
+    assert result.body_text == "<script "
+    assert result.body_truncated
+    assert result.set_cookies == ("a=one", "a=two")
+    assert [event for event in events if event[0] != "send"] == [
+        ("resolve", HOST, 443),
+        ("connect", (PUBLIC_IP, 443)),
+        ("sni", HOST),
+        ("resolve", redirected_host, 443),
+        ("connect", ("1.1.1.1", 443)),
+        ("sni", redirected_host),
+    ]
+    requests = [event[1] for event in events if event[0] == "send"]
+    assert len(requests) == 2
+    assert requests[0].startswith(b"GET /a//./page?x=%2f&x=+ HTTP/1.1\r\n")
+    assert requests[1].startswith(b"GET /a//./next?z=%2b HTTP/1.1\r\n")
+    for request, host in zip(requests, [HOST, redirected_host], strict=True):
+        assert f"Host: {host}\r\n".encode() in request
+        assert b"Accept-Encoding: identity\r\n" in request
+        assert b"Cookie:" not in request
+
+
+@pytest.mark.parametrize(
+    ("location", "error"),
+    [
+        ("https://user@public.example/", SsrfBlockedError),
+        ("//user@public.example/", SsrfBlockedError),
+        ("https://public.example:444/", SsrfBlockedError),
+        ("http://169.254.169.254/", SsrfBlockedError),
+        ("file:///tmp/file", ScanInputError),
+        ("https:///path", ScanInputError),
+        ("/rebinding", SsrfBlockedError),
+    ],
+)
+def test_rejects_redirect_before_connecting(monkeypatch, location, error):
+    responses = [f"HTTP/1.1 302 Found\r\nLocation: {location}\r\n\r\n".encode()]
+    events = fake_network(monkeypatch, responses, [PUBLIC_IP, "127.0.0.1"])
+    with pytest.raises(error):
+        http_client.fetch_passive_get(f"http://{HOST}/path")
+    assert [event for event in events if event[0] == "connect"] == [("connect", (PUBLIC_IP, 80))]
+
+
+def test_redirect_limit_counts_hops(monkeypatch):
+    response = b"HTTP/1.1 302 Found\r\nLocation: /next\r\n\r\n"
+    events = fake_network(monkeypatch, [response] * 2)
+    result = http_client.fetch_passive_get(f"http://{HOST}/", max_hops=1)
+    assert len(result.hops) == 2
+    assert result.error == "Redirect limit reached"
+    assert sum(event[0] == "connect" for event in events) == 2
+
+
+def test_does_not_decompress_server_body(monkeypatch):
+    fake_network(
+        monkeypatch,
+        [b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nContent-Encoding: gzip\r\n\r\n"],
+    )
+    result = http_client.fetch_passive_get(f"http://{HOST}/")
+    assert result.status_code == 200
+    assert result.body_text == ""
+    assert "unsupported content encoding" in result.error
+
+
+@pytest.mark.parametrize("apex", [APEX, HOST, None])
+def test_dns_queries_and_error_keys(monkeypatch, apex):
+    calls = []
+
+    def resolve(name, kind, *, lifetime, search):
+        assert 0 < lifetime <= 5
+        assert search is False
+        calls.append((name, kind))
+        if name.startswith("_dmarc."):
+            raise dns.resolver.NoNameservers("SERVFAIL")
+        if kind == "TXT":
+            raise dns.exception.Timeout
+        if kind == "MX":
+            raise dns.resolver.NXDOMAIN
+        if kind == "A":
+            return [SimpleNamespace(to_text=lambda: PUBLIC_IP)]
+        raise dns.resolver.NoAnswer
+
+    monkeypatch.setattr(dns.resolver, "Resolver", lambda: SimpleNamespace(resolve=resolve))
+    records = dns_client.query_dns(HOST, apex)
+    expected = [(HOST, kind) for kind in ("A", "AAAA", "MX", "TXT", "CAA")]
+    errors = [("txt", "timeout")]
+    if apex:
+        if apex != HOST:
+            expected.append((apex, "TXT"))
+        expected.append((f"_dmarc.{apex}", "TXT"))
+        errors += [("apex_txt", "timeout"), ("dmarc_txt", "SERVFAIL")]
+    assert calls == expected
+    assert records.a == (PUBLIC_IP,)
+    assert records.mx == ()
+    assert records.errors == tuple(errors)
+
+
+def test_dns_joins_txt_fragments_and_reuses_apex(monkeypatch):
+    def resolve(name, kind, **kwargs):
+        if kind == "TXT":
+            return [SimpleNamespace(strings=(b"v=spf1", b" -all"))]
+        return []
+
+    monkeypatch.setattr(dns.resolver, "Resolver", lambda: SimpleNamespace(resolve=resolve))
+    records = dns_client.query_dns(HOST, HOST)
+    assert records.apex_txt == records.txt == ("v=spf1 -all",)
+
+
+def test_dns_resolver_configuration_error_is_partial_coverage(monkeypatch):
+    def missing_resolver():
+        raise dns.resolver.NoResolverConfiguration("no nameservers")
+
+    monkeypatch.setattr(dns.resolver, "Resolver", missing_resolver)
+    records = dns_client.query_dns(HOST, APEX)
+    assert records.a == records.apex_txt == records.dmarc_txt == ()
+    assert dict(records.errors)["apex_txt"] == "no nameservers"
+    assert dict(records.errors)["dmarc_txt"] == "no nameservers"
+
+
+def test_tls_fallback_stays_pinned(monkeypatch):
+    events = fake_network(monkeypatch, [b"", b""])
+
+    def wrap(context, sock, *, server_hostname):
+        events.append(("sni", server_hostname))
+        if context.verify_mode == ssl.CERT_REQUIRED:
+            error = ssl.SSLCertVerificationError("expired")
+            error.verify_message = "certificate has expired"
+            raise error
+        return sock
+
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", wrap)
+    monkeypatch.setattr(FakeSocket, "version", lambda self: "TLSv1.3", raising=False)
+    monkeypatch.setattr(
+        tls_probe,
+        "_decode_peer_cert",
+        lambda sock: {
+            "notAfter": "Dec 16 12:00:00 2025 GMT",
+            "subject": ((("commonName", "fallback.example"),),),
+            "subjectAltName": (("DNS", "*.example.co.uk"),),
+        },
+    )
+    tls = tls_probe.inspect_tls(HOST, validated_ip=PUBLIC_IP)
+    assert tls == TlsInfo(
+        "TLSv1.3",
+        datetime(2025, 12, 16, 12, tzinfo=UTC),
+        "fallback.example",
+        ("*.example.co.uk",),
+        True,
+        "Certificate verification failed: certificate has expired",
+    )
+    assert events == [("connect", (PUBLIC_IP, 443)), ("sni", HOST)] * 2
+
+
+def test_initial_https_and_tls_share_ip_and_http_rebind_is_blocked(monkeypatch):
+    payload = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+    events = fake_network(monkeypatch, [b"", payload], [PUBLIC_IP, "127.0.0.1"])
+    monkeypatch.setattr(FakeSocket, "version", lambda self: "TLSv1.3", raising=False)
+    monkeypatch.setattr(
+        FakeSocket, "getpeercert", lambda self: {"subjectAltName": (("DNS", HOST),)}, raising=False
+    )
+    with pytest.raises(SsrfBlockedError):
+        collector.collect_snapshot(HOST, dns_resolver=lambda *args: EMPTY_DNS)
+    assert [event for event in events if event[0] != "send"] == [
+        ("resolve", HOST, 443),
+        ("connect", (PUBLIC_IP, 443)),
+        ("sni", HOST),
+        ("connect", (PUBLIC_IP, 443)),
+        ("sni", HOST),
+        ("resolve", HOST, 80),
+    ]
+
+
+def test_snapshot_preserves_http_probe_and_keeps_certificate_observation(monkeypatch):
+    fake_network(monkeypatch, [])
+    target = "https://host.unknown/page?a=%2f&b=+"
+    checked_urls = []
+
+    def fetch(url, **kwargs):
+        checked_urls.append(url)
+        return HttpResult(url, None, None, (), (), "", False, (), "connection failed")
+
+    info = TlsInfo("TLSv1.3", None, "other.example", (), False, "certificate mismatch")
+    when = datetime(2026, 12, 16, tzinfo=UTC)
+    result = collector.collect_snapshot(
+        target,
+        now=lambda: when,
+        dns_resolver=lambda *args: DnsRecords((), (), (), (), (), (), (), (("txt", "timeout"),)),
+        http_fetcher=fetch,
+        tls_inspector=lambda *args, **kwargs: info,
+    )
+    assert checked_urls == [target, "http://host.unknown/page?a=%2f&b=+"]
+    assert result.scanned_at_utc == when
+    assert result.tls == info
+    assert result.apex_domain is None
+    assert any("No known public suffix" in warning for warning in result.collection_warnings)
+    assert "DNS txt: timeout" in result.collection_warnings
+    assert "HTTP probe: connection failed" in result.collection_warnings
+
+
+def test_network_error_when_all_connections_fail(monkeypatch):
+    fake_network(monkeypatch, [])
+
+    def fetch(url, **kwargs):
+        return HttpResult(url, None, None, (), (), "", False, (), "connection failed")
+
+    with pytest.raises(ScanNetworkError):
+        collector.collect_snapshot(
+            HOST,
+            dns_resolver=lambda *args: EMPTY_DNS,
+            http_fetcher=fetch,
+            tls_inspector=lambda *args, **kwargs: TlsInfo(None, None, None, (), None, "timeout"),
+        )
+
+
+def test_shared_scan_deadline(monkeypatch):
+    spent = 0
+    budgets = []
+
+    def resolve(host, port, timeout):
+        nonlocal spent
+        budgets.append(timeout)
+        spent += 5
+        return (PUBLIC_IP,)
+
+    def query(host, apex_domain, timeout):
+        nonlocal spent
+        budgets.append(timeout)
+        spent += 5
+        return EMPTY_DNS
+
+    def tls(host, *, validated_ip, port, timeout):
+        nonlocal spent
+        assert validated_ip == PUBLIC_IP
+        budgets.append(timeout)
+        spent += 10
+        return TlsInfo("TLSv1.3", None, None, (), True, None)
+
+    def http(url, *, timeout, **kwargs):
+        nonlocal spent
+        assert url.startswith("https://")
+        budgets.append(timeout)
+        spent += 10
+        return HttpResult(url, url, 200, (), (), "", False, (HttpHop(url, 200, None),), None)
+
+    monkeypatch.setattr(collector, "monotonic", lambda: spent)
+    monkeypatch.setattr(collector, "_resolve_with_timeout", resolve)
+    with pytest.raises(ScanDeadlineError):
+        collector.collect_snapshot(HOST, dns_resolver=query, http_fetcher=http, tls_inspector=tls)
+    assert spent == TOTAL_SCAN_TIMEOUT_SECONDS == 30
+    assert budgets == [5, 5, 10, 10]
+
+
+def test_sanitize_evidence():
+    controls = "".join(map(chr, [*range(9), *range(11, 32), 127]))
+    bidi = "".join(map(chr, [*range(0x202A, 0x202F), *range(0x2066, 0x206A)]))
+    assert sanitize_evidence(f"a{controls}\n\t{bidi}b") == "a\n\tb"
+    assert sanitize_evidence("a" * MAX_EVIDENCE_CHARS) == "a" * MAX_EVIDENCE_CHARS
+    truncated = sanitize_evidence("a" * (MAX_EVIDENCE_CHARS + 1))
+    assert truncated.endswith("… (truncated)")
+    assert len(truncated) == MAX_EVIDENCE_CHARS
