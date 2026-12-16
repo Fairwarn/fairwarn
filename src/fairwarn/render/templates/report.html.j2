@@ -3,26 +3,342 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fairwarn report</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fairwarn passive security report</title>
 <style>
-:root { color-scheme: light; font-family: system-ui, sans-serif; color: #141820; background: #F5EFE4; }
-body { margin: 0; line-height: 1.55; } header { background: #141820; color: #F5EFE4; padding: 2rem; }
-header div, main { max-width: 60rem; margin: auto; } svg { width: 54px; vertical-align: middle; }
-h1 { display: inline; margin-left: 1rem; } main { padding: 1rem 2rem 3rem; }
-.summary { display: flex; gap: 1rem; flex-wrap: wrap; } .summary span { background: #141820; color: #F5EFE4; padding: .7rem 1rem; border-bottom: 4px solid #F59E0B; }
-.card, .notice { background: white; border-left: 4px solid #D97706; padding: 1rem 1.5rem; margin: 1rem 0; overflow-wrap: anywhere; }
-.notice { border-width: 7px; } h2, h3 { line-height: 1.2; } pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #F5EFE4; padding: 1rem; }
-a { color: #754000; } table { width: 100%; border-collapse: collapse; } th, td { text-align: left; padding: .6rem; border-bottom: 1px solid #bbb; vertical-align: top; }
-@media print { body { background: white; } header { print-color-adjust: exact; } main { padding: 0; } .card, .notice { break-inside: avoid; border: 1px solid #777; } a { color: #141820; } }
+:root {
+  color-scheme: light;
+  --bg: light-dark(#FAF8F4, #0D1117);
+  --surface: light-dark(#FFFFFF, #141820);
+  --surface-subtle: light-dark(#F4F1EA, #1B222C);
+  --ink: light-dark(#141820, #F5EFE4);
+  --ink-muted: light-dark(#555B64, #B0B7C1);
+  --border: light-dark(rgba(20, 24, 32, 0.10), rgba(245, 239, 228, 0.12));
+  --accent: light-dark(#D97706, #F59E0B);
+  --link: light-dark(#824407, #FBBF61);
+  --sev-high: light-dark(#A12F32, #F1A2A3);
+  --sev-med: light-dark(#875004, #E7B46C);
+  --sev-low: light-dark(#3D5D70, #A8C7D9);
+  --code-bg: light-dark(#F8F6F1, #10151D);
+  --gutter: clamp(24px, 4vw, 32px);
+  --radius: 12px;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  background: var(--bg);
+  color: var(--ink);
+  font: 100%/1.6 system-ui, sans-serif;
+}
+
+@media screen {
+  :root:has(#fw-theme:checked) { color-scheme: dark; }
+}
+
+@media (prefers-color-scheme: dark) {
+  @media screen {
+    :root { color-scheme: dark; }
+    :root:has(#fw-theme:checked) { color-scheme: light; }
+  }
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; overflow-wrap: anywhere; }
+h1, h2, h3, p, dl, dd, pre { margin: 0; }
+h1, h2, h3 { line-height: 1.2; letter-spacing: -0.025em; }
+h2 { font-size: 1.5rem; }
+h3 { font-size: 1.25rem; }
+a { color: var(--link); text-underline-offset: 0.2em; }
+:focus-visible, .fw-theme-input:focus-visible ~ .masthead .theme-toggle {
+  outline: 2px solid var(--link);
+  outline-offset: 4px;
+}
+
+.wrap { max-width: 960px; margin-inline: auto; padding-inline: var(--gutter); }
+.masthead { border-bottom: 1px solid var(--border); }
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-block: 16px;
+}
+.brand { display: flex; align-items: center; gap: 8px; font-size: 1.25rem; font-weight: 700; }
+.brand svg { width: 40px; flex: none; }
+.brand-name, .brand-subtitle { display: block; line-height: 1.3; }
+.brand-subtitle { color: var(--ink-muted); font-size: 0.8125rem; font-weight: 500; }
+.fw-theme-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  cursor: pointer;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.theme-toggle span { padding: 4px 12px; border-radius: inherit; }
+.theme-light {
+  color: light-dark(var(--ink), var(--ink-muted));
+  background: light-dark(var(--surface-subtle), transparent);
+}
+.theme-dark {
+  color: light-dark(var(--ink-muted), var(--ink));
+  background: light-dark(transparent, var(--surface-subtle));
+}
+
+main { padding-block: 48px 64px; }
+main > section + section { margin-top: 48px; }
+.target { font: 600 clamp(1.25rem, 3.5vw, 2.25rem)/1.35 var(--mono); }
+.scan-meta { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 16px; }
+.scan-meta div { display: flex; flex-wrap: wrap; gap: 0 8px; }
+.scan-meta dt, .field-label, .summary dt, .narrative dt {
+  color: var(--ink-muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.scan-meta dd { font: 0.8125rem/1.6 var(--mono); }
+
+.summary, .card, .quote-frame {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 32px; }
+.summary > div { padding: 16px clamp(8px, 3vw, 24px); }
+.summary > div + div { border-left: 1px solid var(--border); }
+.summary dt, .severity { display: flex; align-items: center; gap: 8px; }
+.summary dt::before, .severity::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--severity, var(--accent));
+}
+.summary dd { font-size: clamp(1.5rem, 4vw, 2.25rem); font-weight: 650; line-height: 1.25; }
+.summary dd, .price { font-variant-numeric: tabular-nums; }
+.high { --severity: var(--sev-high); }
+.medium { --severity: var(--sev-med); }
+.low { --severity: var(--sev-low); }
+
+.findings { display: grid; gap: 24px; margin-top: 16px; }
+.card { padding: var(--gutter); }
+.finding-header { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: 12px 24px; }
+.finding-heading { flex: 1 1 260px; }
+.category { display: inline-block; margin-top: 8px; }
+.pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.pill {
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.severity { color: var(--severity); background: color-mix(in srgb, var(--severity) 9%, var(--surface)); }
+.narrative {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.8fr);
+  gap: 16px 24px;
+  margin-block: 24px;
+}
+.narrative dd { margin-top: 4px; max-width: 62ch; }
+pre {
+  margin-top: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--code-bg);
+  font: 0.8125rem/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.citations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 16px;
+  font-size: 0.875rem;
+}
+
+.quote-frame { margin-top: 16px; }
+table { width: 100%; border-collapse: collapse; }
+th, td {
+  padding: 12px clamp(8px, 2.5vw, 24px);
+  text-align: left;
+  vertical-align: top;
+}
+thead th { color: var(--ink-muted); font-size: 0.8125rem; font-weight: 600; }
+tbody td, tfoot th, tfoot td { border-top: 1px solid var(--border); }
+.price { text-align: right; }
+tfoot { background: var(--surface-subtle); font-weight: 700; }
+tfoot th:first-child { border-end-start-radius: var(--radius); }
+tfoot td:last-child { border-end-end-radius: var(--radius); }
+.quote-note { margin-top: 8px; }
+
+.scope { padding-top: 24px; border-top: 1px solid var(--border); }
+.scope > p { margin-top: 12px; max-width: 62ch; }
+.scope ul { margin: 12px 0 0; padding-inline-start: 24px; }
+.scope li { margin-bottom: 4px; break-inside: avoid; }
+.scope-list { columns: 2; column-gap: 32px; }
+.warnings {
+  margin-top: 24px;
+  padding: 16px 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-subtle);
+}
+
+@media (max-width: 620px) {
+  main { padding-block: 32px 48px; }
+  main > section + section { margin-top: 32px; }
+  .findings { gap: 12px; }
+  .narrative { grid-template-columns: minmax(0, 1fr); }
+  .scope-list { columns: 1; }
+  .summary dt { gap: 4px; }
+}
+
+@media print {
+  :root { color-scheme: light; background: #FFFFFF; print-color-adjust: exact; }
+  .fw-theme-input, .theme-toggle { display: none; }
+  .wrap { max-width: none; padding-inline: 0; }
+  main { padding-block: 24px 0; }
+  h1, h2, h3, .field-label { break-after: avoid; }
+  .summary, .finding-header, .narrative > div, tr { break-inside: avoid; }
+}
 </style>
 </head>
 <body>
-<header><div><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Fairwarn"><path fill="#F5EFE4" d="M 57 34 H 220 L 178 76 H 57 A 21 21 0 0 1 57 34 Z"/><rect x="36" y="107" width="112" height="42" rx="21" fill="#F5EFE4"/><rect x="36" y="180" width="60" height="42" rx="21" fill="#F5EFE4"/><circle cx="196" cy="128" r="23" fill="#F59E0B"/></svg><h1>Fairwarn report</h1><p>{{ report.target_url }}</p></div></header>
-<main>
-<p>Scanned {{ report.scanned_at_utc.isoformat() }}{% if report.final_url %} · Final URL: {{ report.final_url }}{% endif %}</p>
-<div class="summary">{% for severity, count in counts.items() %}<span>{{ severity|capitalize }}: {{ count }}</span>{% endfor %}</div>
-<section class="notice"><h2>What we didn't check</h2><p>{{ report.passive_notice }}</p><ul>{% for item in report.not_checked %}<li>{{ item }}</li>{% endfor %}</ul>{% if report.collection_warnings %}<h3>Collection warnings</h3><ul>{% for warning in report.collection_warnings %}<li>{{ warning }}</li>{% endfor %}</ul>{% endif %}</section>
-<section><h2>Findings</h2>{% for finding in findings %}<article class="card"><h3>{{ finding.title }}</h3><p>{{ finding.severity|capitalize }} · {{ finding.confidence|capitalize }}</p><h4>What's wrong</h4><p>{{ finding.whats_wrong }}</p><h4>What could happen</h4><p>{{ finding.what_could_happen }}</p><h4>Fix effort</h4><p>{{ finding.fix_effort }}</p><h4>Evidence</h4><pre>{{ finding.evidence }}</pre><p>{% for citation in finding.citations %}<a href="{{ citation.url }}" rel="noreferrer">{{ citation.label }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p></article>{% else %}<p>No findings.</p>{% endfor %}</section>
-{% if report.quote is not none %}<section><h2>Fix package quote</h2><table><thead><tr><th>Package</th><th>Summary</th><th>Price ({{ report.quote.currency }})</th></tr></thead><tbody>{% for item in report.quote.items %}<tr><td>{{ item.name }}</td><td>{{ item.summary }}</td><td>{{ item.price if item.price is not none else 'Quote on request' }}</td></tr>{% endfor %}</tbody></table><p>Priced subtotal: {{ report.quote.currency }} {{ report.quote.subtotal }}</p>{% if report.quote.has_unpriced %}<p>Packages quoted on request are excluded from the subtotal.</p>{% endif %}</section>{% endif %}
-</main></body></html>
+<input type="checkbox" id="fw-theme" class="fw-theme-input" aria-label="Toggle color theme">
+<header class="masthead">
+  <div class="wrap topbar">
+    <div class="brand">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+        <path d="M 57 34 H 220 L 178 76 H 57 A 21 21 0 0 1 57 34 Z"/>
+        <rect x="36" y="107" width="112" height="42" rx="21"/>
+        <rect x="36" y="180" width="60" height="42" rx="21"/>
+        <circle cx="196" cy="128" r="23" fill="var(--accent)"/>
+      </svg>
+      <div>
+        <span class="brand-name">Fairwarn</span>
+        <span class="brand-subtitle">Passive Security Report</span>
+      </div>
+    </div>
+    <label for="fw-theme" class="theme-toggle"><span class="theme-light">Light</span><span class="theme-dark">Dark</span></label>
+  </div>
+</header>
+<main class="wrap">
+  <section aria-labelledby="report-title">
+    <h1 id="report-title" class="target">{{ report.target_url }}</h1>
+    <dl class="scan-meta">
+      <div>
+        <dt>Scanned (UTC)</dt>
+        <dd><time datetime="{{ report.scanned_at_utc.isoformat() }}">{{ report.scanned_at_utc.isoformat() }}</time></dd>
+      </div>
+      {% if report.final_url %}
+      <div>
+        <dt>Final URL</dt>
+        <dd>{{ report.final_url }}</dd>
+      </div>
+      {% endif %}
+    </dl>
+    <dl class="summary" aria-label="Finding counts">
+      {% for severity, count in counts.items() %}
+      <div class="{{ severity }}"><dt>{{ severity|capitalize }}</dt><dd>{{ count }}</dd></div>
+      {% endfor %}
+      <div><dt>Total</dt><dd>{{ findings|length }}</dd></div>
+    </dl>
+  </section>
+
+  <section aria-labelledby="findings-title">
+    <h2 id="findings-title">Findings</h2>
+    <div class="findings">
+      {% for finding in findings %}
+      <article class="card">
+        <header class="finding-header">
+          <div class="finding-heading">
+            <h3>{{ finding.title }}</h3>
+            <span class="category field-label">{{ finding.category }}</span>
+          </div>
+          <div class="pills">
+            <span class="pill severity {{ finding.severity }}">{{ finding.severity|capitalize }}</span>
+            <span class="pill">{{ finding.confidence|capitalize }}</span>
+          </div>
+        </header>
+        <dl class="narrative">
+          <div><dt>What's wrong</dt><dd>{{ finding.whats_wrong }}</dd></div>
+          <div><dt>What could happen</dt><dd>{{ finding.what_could_happen }}</dd></div>
+          <div><dt>Fix effort</dt><dd>{{ finding.fix_effort }}</dd></div>
+        </dl>
+        <p class="field-label" id="evidence-{{ loop.index }}">Evidence</p>
+        <pre aria-labelledby="evidence-{{ loop.index }}">{{ finding.evidence }}</pre>
+        {% if finding.citations %}
+        <footer class="citations">
+          <span class="field-label">References</span>
+          {% for citation in finding.citations %}
+          <a href="{{ citation.url }}" rel="noreferrer">{{ citation.label }}</a>
+          {% endfor %}
+        </footer>
+        {% endif %}
+      </article>
+      {% else %}
+      <p>No findings.</p>
+      {% endfor %}
+    </div>
+  </section>
+
+  {% if report.quote is not none %}
+  <section aria-labelledby="quote-title">
+    <h2 id="quote-title">Fix package quote</h2>
+    <div class="quote-frame">
+      <table aria-labelledby="quote-title">
+        <thead>
+          <tr><th scope="col">Package</th><th scope="col">Summary</th><th scope="col" class="price">Price ({{ report.quote.currency }})</th></tr>
+        </thead>
+        <tbody>
+          {% for item in report.quote.items %}
+          <tr>
+            <td>{{ item.name }}</td>
+            <td>{{ item.summary }}</td>
+            <td class="price">{{ item.price if item.price is not none else 'Quote on request' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+        <tfoot>
+          <tr><th scope="row" colspan="2">Priced subtotal</th><td class="price">{{ report.quote.currency }} {{ report.quote.subtotal }}</td></tr>
+        </tfoot>
+      </table>
+    </div>
+    {% if report.quote.has_unpriced %}
+    <p class="quote-note">Packages quoted on request are excluded from the subtotal.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <section class="scope" aria-labelledby="scope-title">
+    <h2 id="scope-title">What we didn't check</h2>
+    <p>{{ report.passive_notice }}</p>
+    <ul class="scope-list">
+      {% for item in report.not_checked %}
+      <li>{{ item }}</li>
+      {% endfor %}
+    </ul>
+    {% if report.collection_warnings %}
+    <div class="warnings">
+      <h3>Collection warnings</h3>
+      <ul>
+        {% for warning in report.collection_warnings %}
+        <li>{{ warning }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  </section>
+</main>
+</body>
+</html>

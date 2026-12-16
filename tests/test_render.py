@@ -48,6 +48,15 @@ def test_html_escapes_and_has_no_external_assets():
     assert "What we didn't check" in html and "Fix package quote" not in html
 
 
+def test_html_theme_toggle_uses_css_only():
+    html = render_html(report())
+    assert '<input type="checkbox" id="fw-theme"' in html
+    assert '<label for="fw-theme" class="theme-toggle">' in html
+    assert ":has(#fw-theme:checked)" in html
+    assert "@media (prefers-color-scheme: dark)" in html
+    assert "<script" not in html
+
+
 def test_json_keys_and_utc():
     data = json.loads(render_json(report()))
     assert list(data) == [
