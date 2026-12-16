@@ -5,7 +5,12 @@ from typing import Protocol
 
 from fairwarn.collector.dns_client import query_dns
 from fairwarn.collector.http_client import _fetch_passive_get, fetch_passive_get
-from fairwarn.collector.net_guard import _resolve_with_timeout, _split_target, normalize_target_url
+from fairwarn.collector.net_guard import (
+    _request_url,
+    _resolve_with_timeout,
+    _split_target,
+    normalize_target_url,
+)
 from fairwarn.collector.tls_probe import _CERT_ERROR_PREFIX, inspect_tls
 from fairwarn.config import (
     DNS_TIMEOUT_SECONDS,
@@ -70,7 +75,10 @@ def collect_snapshot(
         )
     else:
         https = http_fetcher(normalized_url, timeout=https_timeout, **options)
-    probe_url = "http:" + normalized_url.removeprefix("https:")
+    parts, _, _ = _split_target(normalized_url)
+    if parts.port == 443:
+        parts = parts._replace(netloc=parts.netloc.removesuffix(":443"))
+    probe_url = _request_url(parts._replace(scheme="http"), normalized_url)
     http = (http_fetcher or fetch_passive_get)(
         probe_url, timeout=remaining(HTTP_TIMEOUT_SECONDS), **options
     )

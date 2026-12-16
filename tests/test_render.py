@@ -1,0 +1,64 @@
+import json
+from datetime import UTC, datetime
+from importlib.resources import files
+
+from fairwarn.models import Citation, Finding, ScanReport
+from fairwarn.render.html_report import render_html
+from fairwarn.render.json_report import render_json
+
+
+def report():
+    finding = Finding(
+        "a",
+        "Title",
+        "test",
+        "high",
+        "confirmed",
+        "wrong",
+        "impact",
+        "effort",
+        "<script>alert(1)</script>\u202e" + "x" * 2000,
+        (Citation("safe", "https://example.org/reference"), Citation("bad", "javascript:alert(1)")),
+        "a",
+    )
+    return ScanReport(
+        "1",
+        "https://target.example",
+        None,
+        datetime(2026, 1, 1, tzinfo=UTC),
+        "passive",
+        ("No login",),
+        ("warning",),
+        (finding,),
+        None,
+    )
+
+
+def test_html_escapes_and_has_no_external_assets():
+    html = render_html(report())
+    assert files("fairwarn.render.templates").joinpath("report.html.j2").is_file()
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+    assert "<script" not in html and "\u202e" not in html and "truncated" in html
+    assert (
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+        "base-uri 'none'; form-action 'none'" in html
+    )
+    assert "<link" not in html and "<img" not in html and "javascript:" not in html
+    assert 'href="https://target.example' not in html
+    assert "What we didn't check" in html and "Fix package quote" not in html
+
+
+def test_json_keys_and_utc():
+    data = json.loads(render_json(report()))
+    assert list(data) == [
+        "fairwarn_version",
+        "target_url",
+        "final_url",
+        "scanned_at_utc",
+        "passive_notice",
+        "not_checked",
+        "collection_warnings",
+        "findings",
+        "quote",
+    ]
+    assert data["scanned_at_utc"].endswith("+00:00") and data["quote"] is None

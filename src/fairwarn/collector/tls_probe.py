@@ -15,7 +15,10 @@ _CERT_ERROR_PREFIX = "Certificate verification failed:"
 
 def _decode_peer_cert(sock: ssl.SSLSocket) -> dict:
     # getpeercert() returns only DER bytes when verification is off.
-    pem = ssl.DER_cert_to_PEM_cert(sock.getpeercert(binary_form=True))
+    der = sock.getpeercert(binary_form=True)
+    if der is None:
+        raise ValueError("Peer did not provide a certificate")
+    pem = ssl.DER_cert_to_PEM_cert(der)
     with NamedTemporaryFile(mode="w", delete=False) as cert_file:
         cert_path = Path(cert_file.name)
     try:

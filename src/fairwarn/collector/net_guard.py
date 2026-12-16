@@ -93,6 +93,8 @@ def normalize_target_url(raw: str) -> tuple[str, str, str | None]:
     elif not _URL_SCHEME.match(target):
         target = f"https://{target}"
     parts, host, _ = _split_target(target)
+    if parts.scheme == "http" and parts.port == 80:
+        parts = parts._replace(netloc=parts.netloc.removesuffix(":80"))
     return _request_url(parts._replace(scheme="https"), target), host, extract_apex_domain(host)
 
 

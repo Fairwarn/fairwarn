@@ -47,3 +47,66 @@ def test_cli_version_via_module() -> None:
 
     assert result.returncode == 0
     assert result.stdout.strip() == f"fairwarn {__version__}"
+
+
+def test_bare_help(capsys):
+    assert main([]) == 0
+    assert "scan" in capsys.readouterr().out
+
+
+def test_scan_outputs_json_and_threshold(monkeypatch, capsys):
+    import json
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    import fairwarn.cli as cli
+    from fairwarn.models import Finding
+
+    snapshot = SimpleNamespace(
+        target_input="https://example.com",
+        https=SimpleNamespace(final_url=None),
+        scanned_at_utc=datetime.now(UTC),
+        collection_warnings=(),
+    )
+    finding = Finding("a", "A", "x", "high", "confirmed", "a", "b", "c", "d", (), "p")
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: snapshot)
+    monkeypatch.setattr(cli, "run_all_checks", lambda snapshot: (finding,))
+    assert main(["scan", "example.com", "--format", "json", "--fail-on", "high"]) == 1
+    assert json.loads(capsys.readouterr().out)["findings"][0]["id"] == "a"
+    assert main(["scan", "example.com", "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["quote"] is None
+
+
+def test_errors_leave_stdout_empty(monkeypatch, capsys, tmp_path):
+    import fairwarn.cli as cli
+    from fairwarn.errors import ScanInputError
+
+    def invalid(url):
+        raise ScanInputError("invalid URL")
+
+    monkeypatch.setattr(cli, "collect_snapshot", invalid)
+    assert main(["scan", "invalid", "--format", "json"]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out and "invalid URL" in captured.err
+    assert main(["scan", "example.com", "--prices", str(tmp_path / "missing")]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out and captured.err
+
+
+def test_output_error(monkeypatch, capsys):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    import fairwarn.cli as cli
+
+    snapshot = SimpleNamespace(
+        target_input="x",
+        https=SimpleNamespace(final_url=None),
+        scanned_at_utc=datetime.now(UTC),
+        collection_warnings=(),
+    )
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: snapshot)
+    monkeypatch.setattr(cli, "run_all_checks", lambda snapshot: ())
+    assert main(["scan", "x", "--output", "/nonexistent/path/report"]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out and captured.err

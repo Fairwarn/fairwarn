@@ -370,3 +370,25 @@ def test_sanitize_evidence():
     truncated = sanitize_evidence("a" * (MAX_EVIDENCE_CHARS + 1))
     assert truncated.endswith("… (truncated)")
     assert len(truncated) == MAX_EVIDENCE_CHARS
+
+
+def test_missing_der_certificate_is_handled():
+    with pytest.raises(ValueError, match="did not provide"):
+        tls_probe._decode_peer_cert(SimpleNamespace(getpeercert=lambda **kwargs: None))
+
+
+def test_https_default_port_does_not_carry_to_http_probe(monkeypatch):
+    monkeypatch.setattr(collector, "_resolve_with_timeout", lambda *args: (PUBLIC_IP,))
+    urls = []
+
+    def fetch(url, **kwargs):
+        urls.append(url)
+        return HttpResult(url, url, 200, (), (), "", False, (HttpHop(url, 200, None),), None)
+
+    collector.collect_snapshot(
+        "https://example.com:443/p?q=1",
+        dns_resolver=lambda *args: EMPTY_DNS,
+        tls_inspector=lambda *args, **kwargs: TlsInfo("TLSv1.3", None, None, (), True, None),
+        http_fetcher=fetch,
+    )
+    assert urls == ["https://example.com:443/p?q=1", "http://example.com/p?q=1"]

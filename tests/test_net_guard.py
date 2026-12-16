@@ -90,3 +90,7 @@ def test_normalizes_target(url: str, normalized: str, host: str, apex: str | Non
 
 def test_public_suffix_alone_has_no_apex() -> None:
     assert extract_apex_domain("co.uk") is None
+
+
+def test_http_default_port_does_not_carry_to_https():
+    assert normalize_target_url("http://example.com:80/p?q=1")[0] == "https://example.com/p?q=1"

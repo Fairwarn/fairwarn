@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fairwarn report</title>
+<style>
+:root { color-scheme: light; font-family: system-ui, sans-serif; color: #141820; background: #F5EFE4; }
+body { margin: 0; line-height: 1.55; } header { background: #141820; color: #F5EFE4; padding: 2rem; }
+header div, main { max-width: 60rem; margin: auto; } svg { width: 54px; vertical-align: middle; }
+h1 { display: inline; margin-left: 1rem; } main { padding: 1rem 2rem 3rem; }
+.summary { display: flex; gap: 1rem; flex-wrap: wrap; } .summary span { background: #141820; color: #F5EFE4; padding: .7rem 1rem; border-bottom: 4px solid #F59E0B; }
+.card, .notice { background: white; border-left: 4px solid #D97706; padding: 1rem 1.5rem; margin: 1rem 0; overflow-wrap: anywhere; }
+.notice { border-width: 7px; } h2, h3 { line-height: 1.2; } pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #F5EFE4; padding: 1rem; }
+a { color: #754000; } table { width: 100%; border-collapse: collapse; } th, td { text-align: left; padding: .6rem; border-bottom: 1px solid #bbb; vertical-align: top; }
+@media print { body { background: white; } header { print-color-adjust: exact; } main { padding: 0; } .card, .notice { break-inside: avoid; border: 1px solid #777; } a { color: #141820; } }
+</style>
+</head>
+<body>
+<header><div><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Fairwarn"><path fill="#F5EFE4" d="M 57 34 H 220 L 178 76 H 57 A 21 21 0 0 1 57 34 Z"/><rect x="36" y="107" width="112" height="42" rx="21" fill="#F5EFE4"/><rect x="36" y="180" width="60" height="42" rx="21" fill="#F5EFE4"/><circle cx="196" cy="128" r="23" fill="#F59E0B"/></svg><h1>Fairwarn report</h1><p>{{ report.target_url }}</p></div></header>
+<main>
+<p>Scanned {{ report.scanned_at_utc.isoformat() }}{% if report.final_url %} · Final URL: {{ report.final_url }}{% endif %}</p>
+<div class="summary">{% for severity, count in counts.items() %}<span>{{ severity|capitalize }}: {{ count }}</span>{% endfor %}</div>
+<section class="notice"><h2>What we didn't check</h2><p>{{ report.passive_notice }}</p><ul>{% for item in report.not_checked %}<li>{{ item }}</li>{% endfor %}</ul>{% if report.collection_warnings %}<h3>Collection warnings</h3><ul>{% for warning in report.collection_warnings %}<li>{{ warning }}</li>{% endfor %}</ul>{% endif %}</section>
+<section><h2>Findings</h2>{% for finding in findings %}<article class="card"><h3>{{ finding.title }}</h3><p>{{ finding.severity|capitalize }} · {{ finding.confidence|capitalize }}</p><h4>What's wrong</h4><p>{{ finding.whats_wrong }}</p><h4>What could happen</h4><p>{{ finding.what_could_happen }}</p><h4>Fix effort</h4><p>{{ finding.fix_effort }}</p><h4>Evidence</h4><pre>{{ finding.evidence }}</pre><p>{% for citation in finding.citations %}<a href="{{ citation.url }}" rel="noreferrer">{{ citation.label }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p></article>{% else %}<p>No findings.</p>{% endfor %}</section>
+{% if report.quote is not none %}<section><h2>Fix package quote</h2><table><thead><tr><th>Package</th><th>Summary</th><th>Price ({{ report.quote.currency }})</th></tr></thead><tbody>{% for item in report.quote.items %}<tr><td>{{ item.name }}</td><td>{{ item.summary }}</td><td>{{ item.price if item.price is not none else 'Quote on request' }}</td></tr>{% endfor %}</tbody></table><p>Priced subtotal: {{ report.quote.currency }} {{ report.quote.subtotal }}</p>{% if report.quote.has_unpriced %}<p>Packages quoted on request are excluded from the subtotal.</p>{% endif %}</section>{% endif %}
+</main></body></html>
