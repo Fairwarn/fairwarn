@@ -2,7 +2,7 @@ from dataclasses import replace
 from importlib.resources import files
 from urllib.parse import urlsplit
 
-from jinja2 import Environment, select_autoescape
+from jinja2 import Environment
 
 from fairwarn.models import SEVERITY_RANK, ScanReport, sanitize_evidence
 
@@ -25,7 +25,7 @@ def render_html(report: ScanReport) -> str:
     template = (
         files("fairwarn.render.templates").joinpath("report.html.j2").read_text(encoding="utf-8")
     )
-    env = Environment(autoescape=select_autoescape(["html", "j2"]))
+    env = Environment(autoescape=True)
     findings = [
         replace(
             f,
