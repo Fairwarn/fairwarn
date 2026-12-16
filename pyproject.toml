@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fairwarn"
-version = "0.1.0.dev0"
+version = "0.0.1"
 description = "Passive external exposure checks for web domains."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -12,6 +12,17 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [
     { name = "Wayne Karlo San Diego" },
+]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
 ]
 dependencies = [
     "httpx",
@@ -32,6 +43,7 @@ dev = [
 fairwarn = "fairwarn.cli:main"
 
 [project.urls]
+Homepage = "https://fairwarn.org"
 Repository = "https://github.com/Fairwarn/fairwarn"
 
 [tool.hatch.build.targets.wheel]
