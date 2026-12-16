@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fairwarn"
-version = "0.0.1"
+version = "0.1.0"
 description = "Passive external exposure checks for web domains."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -14,7 +14,7 @@ authors = [
     { name = "Wayne Karlo San Diego" },
 ]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
