@@ -1,0 +1,795 @@
+import ast
+import socket
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from importlib.resources import files
+
+import pytest
+
+import fairwarn.checks.registry as registry
+from fairwarn.checks.registry import CHECK_MODULES, load_catalog, run_all_checks
+from fairwarn.models import DnsRecords, HttpHop, HttpResult, PassiveSnapshot, TlsInfo
+
+SCANNED_AT = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+HOST = "shop.example"
+
+GOOD_HEADERS = (
+    ("content-type", "text/html; charset=utf-8"),
+    ("strict-transport-security", "max-age=31536000; includeSubDomains"),
+    ("content-security-policy", "default-src 'self'; frame-ancestors 'self'"),
+    ("x-content-type-options", "nosniff"),
+    ("referrer-policy", "strict-origin-when-cross-origin"),
+    ("server", "cloudflare"),
+)
+GOOD_COOKIE = "sid=abc123; Secure; HttpOnly; SameSite=Lax"
+CLEAN_BODY = "<html><body><p>Hello</p></body></html>"
+CLEAN_DNS = DnsRecords(
+    a=("93.184.216.34",),
+    aaaa=(),
+    mx=("10 mail.shop.example",),
+    txt=(),
+    apex_txt=("v=spf1 mx -all",),
+    caa=(),
+    dmarc_txt=("v=DMARC1; p=reject;",),
+    errors=(),
+)
+EMPTY_DNS = DnsRecords((), (), (), (), (), (), (), ())
+
+ALL_IDS = frozenset(
+    {
+        "https-unavailable",
+        "http-no-https-redirect",
+        "tls-cert-expired",
+        "tls-cert-mismatch",
+        "tls-cert-expiring",
+        "tls-weak-version",
+        "missing-hsts",
+        "weak-hsts",
+        "missing-csp",
+        "missing-framing-protection",
+        "missing-x-content-type-options",
+        "missing-referrer-policy",
+        "header-version-leak",
+        "insecure-cookie-flags",
+        "mixed-content-static",
+        "cms-version-exposure",
+        "missing-spf",
+        "invalid-spf",
+        "missing-dmarc",
+        "weak-dmarc",
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail(f"Unexpected network call: {args!r} {kwargs!r}")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected)
+    monkeypatch.setattr(socket, "socket", unexpected)
+
+
+def good_tls(**overrides):
+    defaults = dict(
+        protocol="TLSv1.3",
+        not_after_utc=SCANNED_AT + timedelta(days=90),
+        subject_cn=HOST,
+        san_dns=(HOST, f"*.{HOST}"),
+        hostname_matches=True,
+        error=None,
+    )
+    return TlsInfo(**{**defaults, **overrides})
+
+
+def https(**overrides):
+    defaults = dict(
+        requested_url=f"https://{HOST}/",
+        final_url=f"https://{HOST}/",
+        status_code=200,
+        headers=GOOD_HEADERS,
+        set_cookies=(GOOD_COOKIE,),
+        body_text=CLEAN_BODY,
+        body_truncated=False,
+        hops=(HttpHop(f"https://{HOST}/", 200, None),),
+        error=None,
+    )
+    return HttpResult(**{**defaults, **overrides})
+
+
+def probe(**overrides):
+    defaults = dict(
+        requested_url=f"http://{HOST}/",
+        final_url=f"https://{HOST}/",
+        status_code=301,
+        headers=(),
+        set_cookies=(),
+        body_text="",
+        body_truncated=False,
+        hops=(
+            HttpHop(f"http://{HOST}/", 301, f"https://{HOST}/"),
+            HttpHop(f"https://{HOST}/", 200, None),
+        ),
+        error=None,
+    )
+    return HttpResult(**{**defaults, **overrides})
+
+
+def snapshot(**overrides):
+    defaults = dict(
+        target_input=HOST,
+        normalized_url=f"https://{HOST}/",
+        host=HOST,
+        apex_domain=HOST,
+        scanned_at_utc=SCANNED_AT,
+        dns=CLEAN_DNS,
+        https=https(),
+        http_probe=probe(),
+        tls=good_tls(),
+        collection_warnings=(),
+    )
+    return PassiveSnapshot(**{**defaults, **overrides})
+
+
+def ids(findings):
+    return [finding.id for finding in findings]
+
+
+def headers_without(*names):
+    dropped = {name.casefold() for name in names}
+    return tuple((key, value) for key, value in GOOD_HEADERS if key.casefold() not in dropped)
+
+
+def with_header(name, value):
+    return tuple((key, value if key == name else old) for key, old in GOOD_HEADERS)
+
+
+HTTP_SERVING = {
+    "final_url": f"http://{HOST}/",
+    "status_code": 200,
+    "hops": (HttpHop(f"http://{HOST}/", 200, None),),
+}
+HTTP_FALLBACK = probe(**HTTP_SERVING)
+BROKEN_HTTPS = https(
+    error="Connection refused",
+    final_url=None,
+    status_code=None,
+    headers=(),
+    set_cookies=(),
+    body_text="",
+    hops=(),
+)
+EXPIRED_TLS = good_tls(not_after_utc=SCANNED_AT - timedelta(days=1))
+EXPIRING_TLS = good_tls(not_after_utc=SCANNED_AT + timedelta(days=15))
+WEAK_TLS = good_tls(protocol="TLSv1.1")
+MISMATCHED_TLS = good_tls(hostname_matches=False)
+NO_HSTS = https(headers=headers_without("strict-transport-security"))
+SHORT_HSTS = https(headers=with_header("strict-transport-security", "max-age=86400"))
+NO_CSP = https(headers=headers_without("content-security-policy"))
+NO_NOSNIFF = https(headers=headers_without("x-content-type-options"))
+NO_REFERRER = https(headers=headers_without("referrer-policy"))
+VERSIONED_SERVER = https(headers=with_header("server", "nginx/1.24.0 (Ubuntu)"))
+FLAGLESS_COOKIE = https(set_cookies=("sid=1; Path=/",))
+MIXED_PAGE = https(
+    body_text='<html><script src="http://cdn.example/x.js"></script><body>hi</body></html>'
+)
+GENERATOR_PAGE = https(
+    body_text=(
+        '<html><head><meta name="generator" content="WordPress 6.4.2"></head><body>hi</body></html>'
+    )
+)
+NO_SPF = replace(CLEAN_DNS, apex_txt=())
+LOOSE_SPF = replace(CLEAN_DNS, apex_txt=("v=spf1 mx",))
+NO_DMARC = replace(CLEAN_DNS, dmarc_txt=())
+MONITORED_DMARC = replace(CLEAN_DNS, dmarc_txt=("v=DMARC1; p=none",))
+
+TRIGGERS = [
+    ("http-200-stays-on-http", ["http-no-https-redirect"], {"http_probe": HTTP_FALLBACK}),
+    (
+        "https-down-http-up",
+        ["http-no-https-redirect", "https-unavailable"],
+        {"https": BROKEN_HTTPS, "http_probe": HTTP_FALLBACK, "tls": None},
+    ),
+    ("expired-certificate", ["tls-cert-expired"], {"tls": EXPIRED_TLS}),
+    ("hostname-mismatch", ["tls-cert-mismatch"], {"tls": MISMATCHED_TLS}),
+    ("certificate-expiring", ["tls-cert-expiring"], {"tls": EXPIRING_TLS}),
+    ("weak-negotiated-protocol", ["tls-weak-version"], {"tls": WEAK_TLS}),
+    ("no-hsts-header", ["missing-hsts"], {"https": NO_HSTS}),
+    ("short-hsts-max-age", ["weak-hsts"], {"https": SHORT_HSTS}),
+    ("no-csp-header", ["missing-csp", "missing-framing-protection"], {"https": NO_CSP}),
+    ("no-x-content-type-options", ["missing-x-content-type-options"], {"https": NO_NOSNIFF}),
+    ("no-referrer-policy", ["missing-referrer-policy"], {"https": NO_REFERRER}),
+    ("server-version-header", ["header-version-leak"], {"https": VERSIONED_SERVER}),
+    ("cookie-without-flags", ["insecure-cookie-flags"], {"https": FLAGLESS_COOKIE}),
+    ("http-script-on-https-page", ["mixed-content-static"], {"https": MIXED_PAGE}),
+    ("generator-meta-with-version", ["cms-version-exposure"], {"https": GENERATOR_PAGE}),
+    ("no-spf-record", ["missing-spf"], {"dns": NO_SPF}),
+    ("spf-without-policy", ["invalid-spf"], {"dns": LOOSE_SPF}),
+    ("no-dmarc-record", ["missing-dmarc"], {"dns": NO_DMARC}),
+    ("dmarc-p-none", ["weak-dmarc"], {"dns": MONITORED_DMARC}),
+]
+
+
+def test_clean_site_emits_no_findings():
+    assert run_all_checks(snapshot()) == ()
+
+
+@pytest.mark.parametrize(("label", "expected", "overrides"), TRIGGERS, ids=[t[0] for t in TRIGGERS])
+def test_triggers_emit_exactly_expected(label, expected, overrides):
+    assert ids(run_all_checks(snapshot(**overrides))) == expected
+
+
+def test_every_catalog_id_is_emitted_by_registered_checks():
+    catalog = load_catalog()
+    assert set(catalog) == ALL_IDS
+    emitted = set()
+    for _, expected, overrides in TRIGGERS:
+        for finding in run_all_checks(snapshot(**overrides)):
+            emitted.add(finding.id)
+            meta = catalog[finding.id]
+            assert (
+                finding.title,
+                finding.category,
+                finding.severity,
+                finding.whats_wrong,
+                finding.what_could_happen,
+                finding.fix_effort,
+                finding.citations,
+                finding.fix_package,
+            ) == (
+                meta.title,
+                meta.category,
+                meta.severity,
+                meta.whats_wrong,
+                meta.what_could_happen,
+                meta.fix_effort,
+                meta.citations,
+                meta.fix_package,
+            )
+            assert finding.evidence
+            assert all(char not in finding.evidence for char in "\x00\x07\x1f")
+    assert emitted == ALL_IDS
+
+
+def test_check_modules_binding():
+    assert [fn.__name__ for fn in CHECK_MODULES] == [
+        "check_tls",
+        "check_headers",
+        "check_leaks",
+        "check_page",
+        "check_email",
+    ]
+
+
+def test_findings_are_sorted_by_severity_then_id():
+    headers = tuple(
+        (key, "max-age=1000" if key == "strict-transport-security" else value)
+        for key, value in headers_without("content-security-policy", "x-frame-options")
+    )
+    body = (
+        '<html><head><meta name="generator" content="WordPress 6.4.2"></head><body>hi</body></html>'
+    )
+    result = run_all_checks(
+        snapshot(
+            https=https(headers=headers, body_text=body),
+            dns=replace(CLEAN_DNS, apex_txt=()),
+            tls=good_tls(not_after_utc=SCANNED_AT - timedelta(days=1)),
+        )
+    )
+    assert ids(result) == [
+        "tls-cert-expired",
+        "missing-csp",
+        "missing-framing-protection",
+        "missing-spf",
+        "cms-version-exposure",
+        "weak-hsts",
+    ]
+
+
+def test_https_unavailable_evidence_and_http_requirement():
+    result = run_all_checks(snapshot(https=BROKEN_HTTPS, http_probe=HTTP_FALLBACK, tls=None))
+    finding = next(item for item in result if item.id == "https-unavailable")
+    assert "Connection refused" in finding.evidence
+    assert "HTTP GET succeeded with status 200" in finding.evidence
+    dead_probe = probe(
+        error="Connection refused", final_url=None, status_code=None, hops=(), body_text=""
+    )
+    assert run_all_checks(snapshot(https=BROKEN_HTTPS, http_probe=dead_probe, tls=None)) == ()
+
+
+def test_certificate_verification_failure_routes_to_tls_cert_findings():
+    cert_failed = https(
+        error="[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has "
+        "expired (_ssl.c:9927)",
+        final_url=None,
+        status_code=None,
+        headers=(),
+        set_cookies=(),
+        body_text="",
+        hops=(),
+    )
+    tls = good_tls(
+        protocol="TLSv1.2",
+        not_after_utc=SCANNED_AT - timedelta(days=1),
+        subject_cn="other.example",
+        san_dns=("other.example",),
+        hostname_matches=False,
+        error="Certificate verification failed: certificate has expired",
+    )
+    result = run_all_checks(snapshot(https=cert_failed, http_probe=HTTP_FALLBACK, tls=tls))
+    assert ids(result) == ["http-no-https-redirect", "tls-cert-expired", "tls-cert-mismatch"]
+
+
+def test_redirect_limit_probe_still_flags_missing_https_redirect():
+    limited = probe(
+        final_url=f"http://{HOST}/next",
+        status_code=302,
+        error="Redirect limit reached",
+        hops=(HttpHop(f"http://{HOST}/", 302, f"http://{HOST}/next"),),
+    )
+    assert ids(run_all_checks(snapshot(http_probe=limited))) == ["http-no-https-redirect"]
+
+
+@pytest.mark.parametrize(
+    ("delta", "expected"),
+    [
+        (timedelta(days=-1), ["tls-cert-expired"]),
+        (timedelta(hours=23), []),
+        (timedelta(days=15), ["tls-cert-expiring"]),
+        (timedelta(days=30), ["tls-cert-expiring"]),
+        (timedelta(days=30, hours=12), ["tls-cert-expiring"]),
+        (timedelta(days=31), []),
+    ],
+)
+def test_tls_cert_expiry_windows(delta, expected):
+    result = run_all_checks(snapshot(tls=good_tls(not_after_utc=SCANNED_AT + delta)))
+    assert ids(result) == expected
+
+
+def test_tls_cert_mismatch_evidence_names_host_and_names():
+    result = run_all_checks(snapshot(tls=good_tls(hostname_matches=False)))
+    finding = result[0]
+    assert finding.confidence == "confirmed"
+    assert f"Host {HOST}" in finding.evidence
+    assert "CN shop.example" in finding.evidence
+    assert f"*.{HOST}" in finding.evidence
+    assert run_all_checks(snapshot(tls=good_tls(hostname_matches=None))) == ()
+
+
+@pytest.mark.parametrize("protocol", ["SSLv3", "TLSv1", "TLSv1.1"])
+def test_weak_negotiated_protocol_is_confirmed(protocol):
+    result = run_all_checks(snapshot(tls=good_tls(protocol=protocol)))
+    assert ids(result) == ["tls-weak-version"]
+    assert result[0].confidence == "confirmed"
+    assert result[0].evidence == f"Handshake negotiated {protocol}"
+
+
+@pytest.mark.parametrize("protocol", ["TLSv1.2", "TLSv1.3"])
+def test_modern_protocol_stays_silent(protocol):
+    assert run_all_checks(snapshot(tls=good_tls(protocol=protocol))) == ()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "[SSL: TLSV1_ALERT_PROTOCOL_VERSION] tlsv1 alert protocol version (_ssl.c:9927)",
+        "[SSL: UNSUPPORTED_PROTOCOL] unsupported protocol (_ssl.c:9927)",
+    ],
+)
+def test_version_alert_failure_is_likely(error):
+    result = run_all_checks(snapshot(tls=good_tls(protocol=None, error=error)))
+    assert ids(result) == ["tls-weak-version"]
+    assert result[0].confidence == "likely"
+    assert result[0].evidence == f"Handshake failed: {error}"
+
+
+def test_unrelated_tls_error_stays_silent():
+    result = run_all_checks(snapshot(tls=good_tls(error="[Errno 113] No route to host")))
+    assert result == ()
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("max-age=15551999", ["weak-hsts"]),
+        ("max-age=15552000", []),
+        ("max-age = 86400", ["weak-hsts"]),
+        ("max-age=31536000; includeSubDomains; preload", []),
+    ],
+)
+def test_hsts_max_age_boundary(header, expected):
+    result = run_all_checks(
+        snapshot(https=https(headers=with_header("strict-transport-security", header)))
+    )
+    assert ids(result) == expected
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (200, ["missing-hsts"]),
+        (302, ["missing-hsts"]),
+        (404, []),
+    ],
+)
+def test_missing_hsts_needs_2xx_or_3xx(status, expected):
+    bare = https(
+        status_code=status,
+        headers=headers_without("strict-transport-security"),
+        hops=(HttpHop(f"https://{HOST}/", status, None),),
+    )
+    assert ids(run_all_checks(snapshot(https=bare))) == expected
+
+
+@pytest.mark.parametrize(
+    ("frame_options", "csp", "expected"),
+    [
+        (None, None, ["missing-csp", "missing-framing-protection"]),
+        ("DENY", None, ["missing-csp"]),
+        ("SAMEORIGIN", None, ["missing-csp"]),
+        ("allow-from https://partner.example", None, ["missing-csp", "missing-framing-protection"]),
+        (None, "default-src 'self'; frame-ancestors 'none'", []),
+        (None, "default-src 'self'", ["missing-framing-protection"]),
+        ("deny", "default-src 'self'", []),
+    ],
+)
+def test_framing_protection_matrix(frame_options, csp, expected):
+    headers = headers_without("content-security-policy", "x-frame-options")
+    if frame_options:
+        headers += (("x-frame-options", frame_options),)
+    if csp:
+        headers += (("content-security-policy", csp),)
+    assert ids(run_all_checks(snapshot(https=https(headers=headers)))) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, ["missing-x-content-type-options"]),
+        ("nosniff", []),
+        ("NOSNIFF", []),
+        ("text/plain; charset=utf-8", ["missing-x-content-type-options"]),
+    ],
+)
+def test_x_content_type_options_matrix(value, expected):
+    headers = headers_without("x-content-type-options")
+    if value:
+        headers += (("x-content-type-options", value),)
+    assert ids(run_all_checks(snapshot(https=https(headers=headers)))) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, ["missing-referrer-policy"]),
+        ("no-referrer", []),
+        ("strict-origin-when-cross-origin", []),
+        ("unsafe-url", ["missing-referrer-policy"]),
+        ("UNSAFE-URL", ["missing-referrer-policy"]),
+    ],
+)
+def test_referrer_policy_matrix(value, expected):
+    headers = headers_without("referrer-policy")
+    if value:
+        headers += (("referrer-policy", value),)
+    assert ids(run_all_checks(snapshot(https=https(headers=headers)))) == expected
+
+
+@pytest.mark.parametrize(
+    ("server", "powered_by", "evidence_lines"),
+    [
+        ("nginx", None, []),
+        ("cloudflare", None, []),
+        ("nginx/1.24.0 (Ubuntu)", None, ["Server: nginx/1.24.0 (Ubuntu)"]),
+        ("nginx", "PHP/8.2.1", ["X-Powered-By: PHP/8.2.1"]),
+    ],
+)
+def test_header_version_leak_matrix(server, powered_by, evidence_lines):
+    headers = tuple((key, value) for key, value in GOOD_HEADERS if key != "server")
+    headers += (("server", server),)
+    if powered_by:
+        headers += (("x-powered-by", powered_by),)
+    result = run_all_checks(snapshot(https=https(headers=headers)))
+    if not evidence_lines:
+        assert result == ()
+    else:
+        assert ids(result) == ["header-version-leak"]
+        assert result[0].evidence == "\n".join(evidence_lines)
+
+
+def test_version_leak_evidence_is_sanitized():
+    headers = tuple((key, value) for key, value in GOOD_HEADERS if key != "server")
+    headers += (("server", "nginx/1.2.3\x07\x00"),)
+    result = run_all_checks(snapshot(https=https(headers=headers)))
+    assert ids(result) == ["header-version-leak"]
+    assert result[0].evidence == "Server: nginx/1.2.3"
+
+
+@pytest.mark.parametrize(
+    ("cookies", "expected"),
+    [
+        (("sid=1; Path=/",), ["insecure-cookie-flags"]),
+        (("sid=1; Secure",), ["insecure-cookie-flags"]),
+        (("sid=1; HttpOnly",), ["insecure-cookie-flags"]),
+        (("sid=1; HttpOnly; SameSite=None",), ["insecure-cookie-flags"]),
+        (("sid=1; Secure; HttpOnly; SameSite=Lax",), []),
+        (("sid=1; secure; httponly",), []),
+        (("ok=1; Secure; HttpOnly", "bad=2; Path=/"), ["insecure-cookie-flags"]),
+    ],
+)
+def test_cookie_flags_matrix(cookies, expected):
+    assert ids(run_all_checks(snapshot(https=https(set_cookies=cookies)))) == expected
+
+
+def test_cookie_evidence_lists_offending_cookies():
+    result = run_all_checks(snapshot(https=https(set_cookies=("a=1; Secure", "b=2; HttpOnly"))))
+    assert ids(result) == ["insecure-cookie-flags"]
+    assert result[0].evidence == "a=1; Secure\nb=2; HttpOnly"
+
+
+def test_mixed_content_evidence_and_clean_variants():
+    page = (
+        '<html><head><link href="http://css.example/a.css"></head><body>'
+        '<script src="https://cdn.example/b.js"></script>'
+        '<img src="http://pix.example/c.gif">'
+        '<iframe src="//frames.example/d"></iframe></body></html>'
+    )
+    result = run_all_checks(snapshot(https=https(body_text=page)))
+    assert ids(result) == ["mixed-content-static"]
+    assert result[0].confidence == "likely"
+    assert result[0].evidence == ("link: http://css.example/a.css\nimg: http://pix.example/c.gif")
+    clean = (
+        '<html><body><script src="https://cdn.example/b.js"></script>'
+        '<iframe src="//frames.example/d"></iframe></body></html>'
+    )
+    assert run_all_checks(snapshot(https=https(body_text=clean))) == ()
+    assert run_all_checks(snapshot(https=https(final_url=f"http://{HOST}/", body_text=page))) == ()
+
+
+def test_cms_version_exposure_triggers():
+    page = (
+        '<html><head><meta name="Generator" content="Drupal 10.2.3">'
+        '<script src="https://shop.example/wp-includes/js/jquery.min.js?ver=3.7.1">'
+        "</script></head><body></body></html>"
+    )
+    result = run_all_checks(snapshot(https=https(body_text=page)))
+    assert ids(result) == ["cms-version-exposure"]
+    assert result[0].confidence == "likely"
+    assert "generator meta: Drupal 10.2.3" in result[0].evidence
+    assert "wp-includes/js/jquery.min.js?ver=3.7.1" in result[0].evidence
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        '<html><meta name="generator" content="WordPress"></html>',
+        '<html><meta name="generator" content="Site Builder 2.0"></html>',
+        '<html><script src="https://shop.example/wp-content/theme.css"></script></html>',
+        '<html><script src="https://shop.example/theme.css?ver=1.2"></script></html>',
+    ],
+)
+def test_cms_version_exposure_stays_silent(page):
+    assert run_all_checks(snapshot(https=https(body_text=page))) == ()
+
+
+@pytest.mark.parametrize(
+    ("apex_txt", "expected"),
+    [
+        ((), ["missing-spf"]),
+        (("v=spf1 mx -all",), []),
+        (("v=spf10 -all",), ["missing-spf"]),
+        (("site-verification=abc123",), ["missing-spf"]),
+    ],
+)
+def test_missing_spf_matrix(apex_txt, expected):
+    result = run_all_checks(snapshot(dns=replace(CLEAN_DNS, apex_txt=apex_txt)))
+    assert ids(result) == expected
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        ("v=spf1 mx", ["invalid-spf"]),
+        ("v=spf1 mx ~all", []),
+        ("v=spf1 mx -all", []),
+        ("v=spf1 mx ?all", []),
+        ("v=spf1 mx +all", []),
+        ("v=SPF1 Redirect=_spf.example.net", []),
+        ("v=spf1 include:_spf.example.net", ["invalid-spf"]),
+        ("v=spf1", ["invalid-spf"]),
+    ],
+)
+def test_invalid_spf_matrix(record, expected):
+    result = run_all_checks(snapshot(dns=replace(CLEAN_DNS, apex_txt=(record,))))
+    assert ids(result) == expected
+
+
+def test_multiple_spf_records_are_invalid():
+    dns = replace(CLEAN_DNS, apex_txt=("v=spf1 mx -all", "v=spf1 include:_spf.example.net -all"))
+    result = run_all_checks(snapshot(dns=dns))
+    assert ids(result) == ["invalid-spf"]
+    assert result[0].evidence.count("v=spf1") == 2
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        ("v=DMARC1; p=none", ["weak-dmarc"]),
+        ("v=DMARC1;p=none", ["weak-dmarc"]),
+        ("v=DMARC1; P=NONE", ["weak-dmarc"]),
+        ("v=DMARC1; p=quarantine", []),
+        ("v=DMARC1; p=reject", []),
+        ("v=DMARC1; sp=none; p=reject", []),
+        ("v=DMARC1", []),
+    ],
+)
+def test_dmarc_matrix(record, expected):
+    result = run_all_checks(snapshot(dns=replace(CLEAN_DNS, dmarc_txt=(record,))))
+    assert ids(result) == expected
+
+
+def test_missing_dmarc_evidence_names_the_lookup():
+    result = run_all_checks(snapshot(dns=replace(CLEAN_DNS, dmarc_txt=())))
+    assert ids(result) == ["missing-dmarc"]
+    assert f"_dmarc.{HOST}" in result[0].evidence
+    assert "(none)" in result[0].evidence
+
+
+def test_apex_txt_error_suppresses_only_spf():
+    dns = replace(CLEAN_DNS, apex_txt=(), dmarc_txt=(), errors=(("apex_txt", "timeout"),))
+    assert ids(run_all_checks(snapshot(dns=dns))) == ["missing-dmarc"]
+
+
+def test_dmarc_error_suppresses_only_dmarc():
+    dns = replace(CLEAN_DNS, apex_txt=(), dmarc_txt=(), errors=(("dmarc_txt", "SERVFAIL"),))
+    assert ids(run_all_checks(snapshot(dns=dns))) == ["missing-spf"]
+
+
+def test_both_dns_errors_suppress_both_missing_records():
+    dns = replace(
+        CLEAN_DNS,
+        apex_txt=(),
+        dmarc_txt=(),
+        errors=(("apex_txt", "timeout"), ("dmarc_txt", "SERVFAIL")),
+    )
+    assert run_all_checks(snapshot(dns=dns)) == ()
+
+
+def test_unknown_apex_domain_skips_email_checks():
+    assert run_all_checks(snapshot(dns=EMPTY_DNS, apex_domain=None)) == ()
+
+
+class _FakeResource:
+    def __init__(self, text):
+        self.text = text
+
+    def joinpath(self, name):
+        return self
+
+    def read_text(self, encoding=None):
+        return self.text
+
+
+def load_from_text(monkeypatch, text):
+    monkeypatch.setattr(registry, "files", lambda package: _FakeResource(text))
+    return registry.load_catalog()
+
+
+def single_check_yaml(citations):
+    return (
+        "missing-spf:\n"
+        "  title: No SPF record\n"
+        "  category: Email\n"
+        "  severity: medium\n"
+        "  whats_wrong: No SPF record.\n"
+        "  what_could_happen: Spoofed mail.\n"
+        "  fix_effort: Publish a record.\n"
+        "  fix_package: email-auth\n"
+        f"{citations}"
+    )
+
+
+def test_load_catalog_reads_through_importlib_resources(monkeypatch):
+    calls = []
+    real_files = registry.files
+
+    def counting(package):
+        calls.append(package)
+        return real_files(package)
+
+    monkeypatch.setattr(registry, "files", counting)
+    catalog = registry.load_catalog()
+    assert calls == ["fairwarn.checks"]
+    assert set(catalog) == ALL_IDS
+
+
+def test_catalog_yaml_is_a_packaged_resource():
+    assert files("fairwarn.checks").joinpath("catalog.yaml").is_file()
+
+
+def test_catalog_citations_are_https_only():
+    for meta in load_catalog().values():
+        assert meta.citations
+        for citation in meta.citations:
+            assert citation.url.startswith("https://")
+            assert citation.label
+
+
+def test_load_catalog_rejects_non_https_citation(monkeypatch):
+    text = single_check_yaml(
+        "  citations:\n    - label: RFC 7208\n      url: http://www.rfc-editor.org/rfc/rfc7208\n"
+    )
+    with pytest.raises(ValueError, match="https://"):
+        load_from_text(monkeypatch, text)
+
+
+def test_load_catalog_requires_citations(monkeypatch):
+    with pytest.raises(ValueError, match="citation"):
+        load_from_text(monkeypatch, single_check_yaml("  citations: []\n"))
+
+
+def test_load_catalog_rejects_unknown_severity(monkeypatch):
+    text = single_check_yaml(
+        "  citations:\n    - label: RFC 7208\n      url: https://www.rfc-editor.org/rfc/rfc7208\n"
+    ).replace("severity: medium", "severity: urgent")
+    with pytest.raises(ValueError, match="severity"):
+        load_from_text(monkeypatch, text)
+
+
+def test_load_catalog_rejects_missing_field(monkeypatch):
+    text = single_check_yaml(
+        "  citations:\n    - label: RFC 7208\n      url: https://www.rfc-editor.org/rfc/rfc7208\n"
+    ).replace("  fix_package: email-auth\n", "")
+    with pytest.raises(ValueError, match="fix_package"):
+        load_from_text(monkeypatch, text)
+
+
+FORBIDDEN_ROOTS = frozenset(
+    {
+        "socket",
+        "ssl",
+        "httpx",
+        "httpcore",
+        "dns",
+        "http",
+        "requests",
+        "urllib3",
+        "aiohttp",
+        "ftplib",
+        "smtplib",
+        "telnetlib",
+        "poplib",
+        "imaplib",
+    }
+)
+FORBIDDEN_MODULES = FORBIDDEN_ROOTS | {"urllib.request"}
+CHECK_SOURCES = {
+    "__init__.py",
+    "registry.py",
+    "tls.py",
+    "headers.py",
+    "leaks.py",
+    "page.py",
+    "email.py",
+}
+
+
+def test_checks_have_zero_network_imports():
+    sources = {
+        entry.name: entry.read_text(encoding="utf-8")
+        for entry in files("fairwarn.checks").iterdir()
+        if entry.name.endswith(".py")
+    }
+    assert set(sources) == CHECK_SOURCES
+    for name, text in sources.items():
+        imported = set()
+        for node in ast.walk(ast.parse(text, filename=name)):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module)
+                imported.update(f"{node.module}.{alias.name}" for alias in node.names)
+        leaked = {module for module in imported if module.split(".")[0] in FORBIDDEN_ROOTS}
+        leaked |= imported & FORBIDDEN_MODULES
+        leaked |= {module for module in imported if module.startswith("fairwarn.collector")}
+        assert not leaked, f"{name} imports network modules: {sorted(leaked)}"

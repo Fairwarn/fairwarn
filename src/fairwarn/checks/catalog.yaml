@@ -1,0 +1,376 @@
+https-unavailable:
+  title: HTTPS is unavailable
+  category: HTTPS/TLS
+  severity: high
+  whats_wrong: >-
+    This site did not respond over HTTPS. The plain HTTP address still worked, so visitors
+    get an unencrypted connection.
+  what_could_happen: >-
+    Anything visitors type or read on the site can be intercepted or altered on the network:
+    passwords, form entries, and page content.
+  fix_effort: >-
+    Install a TLS certificate and serve the whole site on HTTPS. Usually a few hours of
+    server work.
+  citations:
+    - label: OWASP ASVS V9.1
+      url: https://owasp.org/www-project-application-security-verification-standard/
+    - label: CWE-319
+      url: https://cwe.mitre.org/data/definitions/319.html
+  fix_package: tls-hardening
+
+http-no-https-redirect:
+  title: HTTP traffic is not redirected to HTTPS
+  category: HTTPS/TLS
+  severity: high
+  whats_wrong: >-
+    The plain HTTP address does not send visitors to the HTTPS address, so people who type
+    the domain name stay on an unencrypted connection.
+  what_could_happen: >-
+    An attacker on the same network can keep a visitor on HTTP and read or change everything
+    the visitor sees and submits.
+  fix_effort: >-
+    Add an HTTP-to-HTTPS redirect on the web server. Usually under an hour.
+  citations:
+    - label: OWASP ASVS V9.1
+      url: https://owasp.org/www-project-application-security-verification-standard/
+    - label: CWE-319
+      url: https://cwe.mitre.org/data/definitions/319.html
+  fix_package: tls-hardening
+
+tls-cert-expired:
+  title: The TLS certificate has expired
+  category: HTTPS/TLS
+  severity: high
+  whats_wrong: >-
+    The site's TLS certificate has expired, so browsers show a security warning before
+    visitors can enter the site.
+  what_could_happen: >-
+    Most visitors leave on the warning screen, and the site looks broken or unsafe until
+    the certificate is replaced.
+  fix_effort: >-
+    Renew the certificate and deploy it. Usually under an hour once the renewal is issued.
+  citations:
+    - label: RFC 5280
+      url: https://www.rfc-editor.org/rfc/rfc5280
+    - label: CWE-295
+      url: https://cwe.mitre.org/data/definitions/295.html
+  fix_package: tls-hardening
+
+tls-cert-mismatch:
+  title: The TLS certificate does not match the domain
+  category: HTTPS/TLS
+  severity: high
+  whats_wrong: >-
+    The certificate served on this hostname was issued for different names, so browsers
+    treat the connection as unsafe.
+  what_could_happen: >-
+    Visitors see certificate warnings and many leave, and some tools and integrations
+    refuse to connect at all.
+  fix_effort: >-
+    Reissue the certificate with this hostname in it. Usually under an hour.
+  citations:
+    - label: RFC 6125
+      url: https://www.rfc-editor.org/rfc/rfc6125
+    - label: CWE-297
+      url: https://cwe.mitre.org/data/definitions/297.html
+  fix_package: tls-hardening
+
+tls-cert-expiring:
+  title: The TLS certificate expires soon
+  category: HTTPS/TLS
+  severity: medium
+  whats_wrong: >-
+    The site's TLS certificate expires within 30 days.
+  what_could_happen: >-
+    When it expires, browsers show security warnings and the site loses visitors until
+    someone replaces the certificate.
+  fix_effort: >-
+    Renew the certificate before the expiry date, or turn on automatic renewal. Usually
+    under an hour.
+  citations:
+    - label: RFC 5280
+      url: https://www.rfc-editor.org/rfc/rfc5280
+  fix_package: tls-hardening
+
+tls-weak-version:
+  title: The site allows weak TLS versions
+  category: HTTPS/TLS
+  severity: high
+  whats_wrong: >-
+    The server completed a handshake with an old TLS version that has known attacks, or
+    refused the handshake in a way that points at version problems.
+  what_could_happen: >-
+    Attackers can force a weak connection and break the encryption of traffic they can
+    intercept.
+  fix_effort: >-
+    Disable SSLv3, TLS 1.0, and TLS 1.1 in the server TLS settings. Usually under an hour
+    plus a round of client testing.
+  citations:
+    - label: Mozilla Server Side TLS
+      url: https://wiki.mozilla.org/Security/Server_Side_TLS
+    - label: RFC 8996
+      url: https://www.rfc-editor.org/rfc/rfc8996
+  fix_package: tls-hardening
+
+missing-hsts:
+  title: Strict-Transport-Security is missing
+  category: Headers
+  severity: medium
+  whats_wrong: >-
+    The HTTPS response carries no Strict-Transport-Security header, so browsers are free
+    to try plain HTTP on later visits.
+  what_could_happen: >-
+    An attacker on the network can downgrade a visitor to HTTP and read or change the
+    traffic.
+  fix_effort: >-
+    Add one response header line with a long max-age. Minutes of work after checking
+    subdomains.
+  citations:
+    - label: RFC 6797
+      url: https://www.rfc-editor.org/rfc/rfc6797
+    - label: OWASP Secure Headers
+      url: https://owasp.org/www-project-secure-headers/
+  fix_package: security-headers
+
+weak-hsts:
+  title: Strict-Transport-Security max-age is too short
+  category: Headers
+  severity: low
+  whats_wrong: >-
+    Strict-Transport-Security is present but its max-age is under 180 days, so protection
+    switches off quickly for browsers that stop seeing the header.
+  what_could_happen: >-
+    Visitors who have not connected recently can be downgraded to HTTP and intercepted.
+  fix_effort: >-
+    Raise max-age to at least 15552000. Minutes of work.
+  citations:
+    - label: RFC 6797
+      url: https://www.rfc-editor.org/rfc/rfc6797
+  fix_package: security-headers
+
+missing-csp:
+  title: Content-Security-Policy is missing
+  category: Headers
+  severity: medium
+  whats_wrong: >-
+    The response carries no Content-Security-Policy header, so the browser has no rules
+    limiting which scripts and content the page may load.
+  what_could_happen: >-
+    If an injected script lands on the page, nothing limits what it can do: stolen
+    sessions, redirected visitors, or loaded malicious code.
+  fix_effort: >-
+    Draft a policy, test it in report-only mode, then enforce it. Usually a few days on a
+    content site.
+  citations:
+    - label: OWASP CSP Cheat Sheet
+      url: https://cheatsheetseries.owasp.org/cheatsheets/Content_Security_Policy_Cheat_Sheet.html
+    - label: CWE-693
+      url: https://cwe.mitre.org/data/definitions/693.html
+  fix_package: security-headers
+
+missing-framing-protection:
+  title: The page can be framed by other sites
+  category: Headers
+  severity: medium
+  whats_wrong: >-
+    The response sets neither X-Frame-Options nor a CSP frame-ancestors directive, so any
+    website can embed this page in a frame.
+  what_could_happen: >-
+    Attackers can overlay their own buttons on the framed page and trick visitors into
+    clicking things (clickjacking).
+  fix_effort: >-
+    Add X-Frame-Options DENY or a frame-ancestors directive. Minutes of work.
+  citations:
+    - label: OWASP Clickjacking Cheat Sheet
+      url: https://cheatsheetseries.owasp.org/cheatsheets/Clickjacking_Defense_Cheat_Sheet.html
+    - label: CWE-1021
+      url: https://cwe.mitre.org/data/definitions/1021.html
+  fix_package: security-headers
+
+missing-x-content-type-options:
+  title: X-Content-Type-Options is missing or wrong
+  category: Headers
+  severity: low
+  whats_wrong: >-
+    The response does not set X-Content-Type-Options: nosniff, so browsers may guess a
+    file's type instead of trusting the declared one.
+  what_could_happen: >-
+    A file uploaded by a user can be executed as a script by a visitor's browser even
+    though the site never intended that.
+  fix_effort: >-
+    Add one response header line. Minutes of work.
+  citations:
+    - label: OWASP Secure Headers
+      url: https://owasp.org/www-project-secure-headers/
+    - label: CWE-16
+      url: https://cwe.mitre.org/data/definitions/16.html
+  fix_package: security-headers
+
+missing-referrer-policy:
+  title: Referrer-Policy is missing or unsafe
+  category: Headers
+  severity: low
+  whats_wrong: >-
+    The response sets no Referrer-Policy, or explicitly allows the full URL to be sent to
+    other sites (unsafe-url).
+  what_could_happen: >-
+    Addresses carrying session tokens or personal data leak to every site the page links
+    to.
+  fix_effort: >-
+    Add one response header line, for example strict-origin-when-cross-origin. Minutes of
+    work.
+  citations:
+    - label: W3C Referrer Policy
+      url: https://www.w3.org/TR/referrer-policy/
+    - label: OWASP Secure Headers
+      url: https://owasp.org/www-project-secure-headers/
+  fix_package: security-headers
+
+header-version-leak:
+  title: Server headers publish software versions
+  category: Leaks
+  severity: low
+  whats_wrong: >-
+    The Server or X-Powered-By header prints exact software version numbers to every
+    visitor.
+  what_could_happen: >-
+    Attackers look up known holes for that exact version and try them first.
+  fix_effort: >-
+    Turn off version tokens in the server or framework config. Minutes of work per
+    service.
+  citations:
+    - label: OWASP WSTG-INFO-02
+      url: https://owasp.org/www-project-web-security-testing-guide/v42/4-Web_Application_Security_Testing/01-Information_Gathering/02-Fingerprint_Web_Server
+    - label: CWE-200
+      url: https://cwe.mitre.org/data/definitions/200.html
+  fix_package: server-hardening
+
+insecure-cookie-flags:
+  title: Cookies are set without Secure or HttpOnly
+  category: Cookies
+  severity: medium
+  whats_wrong: >-
+    At least one cookie set over HTTPS is missing the Secure flag, the HttpOnly flag, or
+    both.
+  what_could_happen: >-
+    Scripts on the page can read the cookie, and the browser may send it over plain HTTP
+    where the network can capture it.
+  fix_effort: >-
+    Add Secure and HttpOnly attributes where the cookies are set. Under an hour for a
+    small site.
+  citations:
+    - label: RFC 6265bis
+      url: https://datatracker.ietf.org/doc/draft-ietf-httpbis-rfc6265bis/
+    - label: CWE-614
+      url: https://cwe.mitre.org/data/definitions/614.html
+  fix_package: security-headers
+
+mixed-content-static:
+  title: The HTTPS page references HTTP resources
+  category: Page
+  severity: medium
+  whats_wrong: >-
+    The homepage is served over HTTPS but references scripts, stylesheets, images, or
+    frames over plain HTTP.
+  what_could_happen: >-
+    Browsers block or warn on this content, and anything that does load can be changed in
+    transit, including script code.
+  fix_effort: >-
+    Update the page references to HTTPS. Under an hour for a static page, longer with
+    hardcoded templates.
+  citations:
+    - label: W3C Mixed Content
+      url: https://www.w3.org/TR/mixed-content/
+    - label: CWE-311
+      url: https://cwe.mitre.org/data/definitions/311.html
+  fix_package: tls-hardening
+
+cms-version-exposure:
+  title: The page reveals CMS version details
+  category: CMS
+  severity: low
+  whats_wrong: >-
+    The homepage publishes its CMS name and version, either in a generator meta tag or in
+    versioned WordPress asset links.
+  what_could_happen: >-
+    Attackers match the exact version against public lists of known holes and try those
+    first.
+  fix_effort: >-
+    Remove the generator meta tag and strip version query strings. Under an hour for most
+    sites.
+  citations:
+    - label: OWASP WSTG-INFO-08
+      url: https://owasp.org/www-project-web-security-testing-guide/v42/4-Web_Application_Security_Testing/01-Information_Gathering/08-Fingerprint_Web_Application
+    - label: CWE-200
+      url: https://cwe.mitre.org/data/definitions/200.html
+  fix_package: cms-hardening
+
+missing-spf:
+  title: No SPF record for the domain
+  category: Email
+  severity: medium
+  whats_wrong: >-
+    The domain publishes no SPF record, so receiving mail servers have no statement of
+    which servers may send mail for it.
+  what_could_happen: >-
+    Anyone can send email that looks like it came from the domain, and spam filters may
+    treat the domain's real mail as suspicious too.
+  fix_effort: >-
+    Publish a DNS TXT record listing the sending servers. Minutes of work plus DNS
+    propagation.
+  citations:
+    - label: RFC 7208
+      url: https://www.rfc-editor.org/rfc/rfc7208
+  fix_package: email-auth
+
+invalid-spf:
+  title: The SPF record is invalid
+  category: Email
+  severity: medium
+  whats_wrong: >-
+    The domain publishes more than one SPF record, or an SPF record that never states a
+    final policy (no all mechanism and no redirect).
+  what_could_happen: >-
+    Receiving servers ignore the extra records or cannot tell whether to accept the mail,
+    so the record protects nothing.
+  fix_effort: >-
+    Merge the records into one and end it with a definite all mechanism. Under an hour.
+  citations:
+    - label: RFC 7208
+      url: https://www.rfc-editor.org/rfc/rfc7208
+  fix_package: email-auth
+
+missing-dmarc:
+  title: No DMARC record for the domain
+  category: Email
+  severity: medium
+  whats_wrong: >-
+    The domain publishes no DMARC record, so receiving servers get no instruction on what
+    to do when SPF and DKIM fail.
+  what_could_happen: >-
+    Spoofed mail from the domain keeps reaching inboxes, and the domain's real mail keeps
+    losing trust.
+  fix_effort: >-
+    Publish a DMARC TXT record at _dmarc and move from monitoring to enforcement once the
+    reports look clean. Minutes of work.
+  citations:
+    - label: RFC 7489
+      url: https://www.rfc-editor.org/rfc/rfc7489
+  fix_package: email-auth
+
+weak-dmarc:
+  title: DMARC policy is monitor-only
+  category: Email
+  severity: low
+  whats_wrong: >-
+    The DMARC record sets p=none, which asks for reports but tells receiving servers to
+    deliver failing mail anyway.
+  what_could_happen: >-
+    Spoofed mail from the domain still lands in inboxes; the policy only watches.
+  fix_effort: >-
+    Move the policy to p=quarantine or p=reject after reviewing the reports. Under an
+    hour.
+  citations:
+    - label: RFC 7489
+      url: https://www.rfc-editor.org/rfc/rfc7489
+  fix_package: email-auth
