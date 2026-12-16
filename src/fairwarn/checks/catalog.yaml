@@ -37,6 +37,24 @@ http-no-https-redirect:
       url: https://cwe.mitre.org/data/definitions/319.html
   fix_package: tls-hardening
 
+tls-cert-untrusted:
+  title: The TLS certificate is not trusted
+  category: HTTPS/TLS
+  severity: high
+  whats_wrong: >-
+    Standard browser and operating system certificate authorities do not trust the
+    certificate chain. It may be self-signed or missing an intermediate certificate.
+  what_could_happen: >-
+    Visitors may see security warnings and applications may refuse to connect.
+  fix_effort: >-
+    Install a certificate from a trusted authority and serve the complete intermediate chain.
+  citations:
+    - label: RFC 5280
+      url: https://www.rfc-editor.org/rfc/rfc5280
+    - label: CWE-295
+      url: https://cwe.mitre.org/data/definitions/295.html
+  fix_package: tls-hardening
+
 tls-cert-expired:
   title: The TLS certificate has expired
   category: HTTPS/TLS

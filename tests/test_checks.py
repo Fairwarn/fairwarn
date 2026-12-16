@@ -40,6 +40,7 @@ ALL_IDS = frozenset(
         "https-unavailable",
         "http-no-https-redirect",
         "tls-cert-expired",
+        "tls-cert-untrusted",
         "tls-cert-mismatch",
         "tls-cert-expiring",
         "tls-weak-version",
@@ -189,6 +190,11 @@ TRIGGERS = [
         "https-down-http-up",
         ["http-no-https-redirect", "https-unavailable"],
         {"https": BROKEN_HTTPS, "http_probe": HTTP_FALLBACK, "tls": None},
+    ),
+    (
+        "untrusted-certificate",
+        ["tls-cert-untrusted"],
+        {"tls": good_tls(verify_code=18, verify_reason="self-signed certificate")},
     ),
     ("expired-certificate", ["tls-cert-expired"], {"tls": EXPIRED_TLS}),
     ("hostname-mismatch", ["tls-cert-mismatch"], {"tls": MISMATCHED_TLS}),
@@ -793,3 +799,18 @@ def test_checks_have_zero_network_imports():
         leaked |= imported & FORBIDDEN_MODULES
         leaked |= {module for module in imported if module.startswith("fairwarn.collector")}
         assert not leaked, f"{name} imports network modules: {sorted(leaked)}"
+
+
+@pytest.mark.parametrize(
+    ("code", "reason", "expected"),
+    [
+        (18, "self-signed certificate", True),
+        (None, "unable to get local issuer certificate", True),
+        (10, "certificate has expired", False),
+        (62, "hostname mismatch", False),
+        (None, "certificate has expired", False),
+    ],
+)
+def test_untrusted_certificate(code, reason, expected):
+    result = run_all_checks(snapshot(tls=good_tls(verify_code=code, verify_reason=reason)))
+    assert ("tls-cert-untrusted" in ids(result)) is expected

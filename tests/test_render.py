@@ -1,8 +1,10 @@
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from importlib.resources import files
 
-from fairwarn.models import Citation, Finding, ScanReport
+from fairwarn.models import Citation, Finding, QuoteItem, QuoteSummary, ScanReport
 from fairwarn.render.html_report import render_html
 from fairwarn.render.json_report import render_json
 
@@ -71,3 +73,25 @@ def test_json_keys_and_utc():
         "quote",
     ]
     assert data["scanned_at_utc"].endswith("+00:00") and data["quote"] is None
+
+
+def test_takeaway_branches_and_quote_coverage():
+    base = report()
+    html = render_html(base)
+    assert "Found 1 high-priority issue and 0 hardening gaps" in html
+    assert "Fix Title first; collection warnings below" in html
+    clean = replace(base, findings=(), collection_warnings=())
+    assert "No issues detected across the passive checks that ran." in render_html(clean)
+    incomplete = replace(clean, collection_warnings=("timeout",))
+    assert "No findings were emitted for the checks that completed." in render_html(incomplete)
+    assert "See the collection warnings below" in render_html(incomplete)
+    second = replace(base.findings[0], id="b", title="Second", severity="medium")
+    quote = QuoteSummary(
+        "USD",
+        (QuoteItem("a", "Package", "Summary", Decimal("10"), ("b", "a")),),
+        Decimal("10"),
+        False,
+    )
+    html = render_html(replace(base, findings=(second, base.findings[0]), quote=quote))
+    assert "Covers: Title, Second" in html
+    assert "a priced quote is included below" in html

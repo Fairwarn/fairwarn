@@ -30,6 +30,8 @@ class TlsInfo:
     san_dns: tuple[str, ...]
     hostname_matches: bool | None
     error: str | None
+    verify_code: int | None = None
+    verify_reason: str | None = None
 
 
 @dataclass(frozen=True)

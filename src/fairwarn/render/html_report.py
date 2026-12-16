@@ -32,10 +32,50 @@ def render_html(report: ScanReport) -> str:
             evidence=sanitize_evidence(f.evidence),
             citations=tuple(c for c in f.citations if _safe_citation(c.url)),
         )
-        for f in sorted(report.findings, key=lambda f: (-SEVERITY_RANK[f.severity], f.id))
+        for f in sorted(
+            report.findings,
+            key=lambda f: (-SEVERITY_RANK[f.severity], f.confidence != "confirmed", f.id),
+        )
     ]
     counts = {
         severity: sum(f.severity == severity for f in findings)
         for severity in ("high", "medium", "low")
     }
-    return env.from_string(template).render(report=report, findings=findings, counts=counts)
+    if findings:
+        high = counts["high"]
+        gaps = len(findings) - high
+        takeaway = (
+            f"Found {high} high-priority {'issue' if high == 1 else 'issues'} and "
+            f"{gaps} hardening {'gap' if gaps == 1 else 'gaps'} across passive checks. "
+            f"Fix {findings[0].title} first"
+        )
+        if report.collection_warnings:
+            takeaway += "; collection warnings below show where coverage was limited"
+        if report.quote is not None and any(item.price is not None for item in report.quote.items):
+            takeaway += "; a priced quote is included below"
+        takeaway += "."
+    elif report.collection_warnings:
+        takeaway = (
+            "No findings were emitted for the checks that completed. "
+            "See the collection warnings below for what could not be assessed."
+        )
+    else:
+        takeaway = (
+            "No issues detected across the passive checks that ran. "
+            "Review the passive scope below for what requires an authorized active test."
+        )
+    covered_titles = (
+        {
+            item.package_id: [f.title for f in findings if f.id in item.finding_ids]
+            for item in report.quote.items
+        }
+        if report.quote is not None
+        else {}
+    )
+    return env.from_string(template).render(
+        report=report,
+        findings=findings,
+        counts=counts,
+        takeaway=takeaway,
+        covered_titles=covered_titles,
+    )

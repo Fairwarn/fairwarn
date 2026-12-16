@@ -1,5 +1,6 @@
 import _ssl
 import ssl
+from dataclasses import replace
 from datetime import UTC, datetime
 from ipaddress import ip_address
 from pathlib import Path
@@ -89,10 +90,21 @@ def inspect_tls(
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
         try:
-            return _inspect(context, host, validated_ip, port, deadline, error)
+            return replace(
+                _inspect(context, host, validated_ip, port, deadline, error),
+                verify_code=exc.verify_code,
+                verify_reason=exc.verify_message,
+            )
         except (OSError, ValueError) as fallback_error:
             return TlsInfo(
-                None, None, None, (), None, f"{error}. Certificate read: {fallback_error}"
+                None,
+                None,
+                None,
+                (),
+                None,
+                f"{error}. Certificate read: {fallback_error}",
+                verify_code=exc.verify_code,
+                verify_reason=exc.verify_message,
             )
     except OSError as exc:
         return TlsInfo(None, None, None, (), None, str(exc))

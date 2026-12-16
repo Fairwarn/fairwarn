@@ -3,7 +3,7 @@ from urllib.parse import urlsplit
 
 from fairwarn.checks import make_finding
 from fairwarn.config import CERT_EXPIRY_WARN_DAYS
-from fairwarn.models import PassiveSnapshot
+from fairwarn.models import PassiveSnapshot, sanitize_evidence
 
 # Same text the collector prefixes to TLS errors after a failed certificate verification.
 _CERT_ERROR_PREFIX = "Certificate verification failed:"
@@ -56,6 +56,21 @@ def check_tls(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
             f"SAN DNS names: {alt_names}"
         )
         findings.append(make_finding(catalog["tls-cert-mismatch"], "confirmed", evidence))
+    reason = tls.verify_reason or tls.error or ""
+    trust_text = (
+        "self-signed",
+        "self signed",
+        "unable to get local issuer",
+        "untrusted",
+        "unable to verify the first certificate",
+        "unable to get issuer certificate",
+    )
+    if (tls.verify_code is not None and tls.verify_code in (2, 18, 19, 20, 21, 27, 28)) or (
+        tls.verify_code is None and any(text in reason.casefold() for text in trust_text)
+    ):
+        findings.append(
+            make_finding(catalog["tls-cert-untrusted"], "confirmed", sanitize_evidence(reason))
+        )
     if tls.protocol in _WEAK_PROTOCOLS:
         findings.append(
             make_finding(

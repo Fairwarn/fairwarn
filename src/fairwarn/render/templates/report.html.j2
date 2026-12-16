@@ -211,6 +211,8 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
   h1, h2, h3, .field-label { break-after: avoid; }
   .summary, .finding-header, .narrative > div, tr { break-inside: avoid; }
 }
+.takeaway { margin-top: 20px; padding: 16px; border: 1px solid var(--border); border-radius: 8px; }
+.covered { display: block; margin-top: 6px; font-size: 0.875em; opacity: 0.75; }
 </style>
 </head>
 <body>
@@ -253,6 +255,7 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
       {% endfor %}
       <div><dt>Total</dt><dd>{{ findings|length }}</dd></div>
     </dl>
+    <aside class="takeaway" aria-label="Executive takeaway">{{ takeaway }}</aside>
   </section>
 
   <section aria-labelledby="findings-title">
@@ -304,7 +307,7 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
           {% for item in report.quote.items %}
           <tr>
             <td>{{ item.name }}</td>
-            <td>{{ item.summary }}</td>
+            <td>{{ item.summary }}{% if covered_titles[item.package_id] %}<span class="covered">Covers: {{ covered_titles[item.package_id]|join(", ") }}</span>{% endif %}</td>
             <td class="price">{{ item.price if item.price is not none else 'Quote on request' }}</td>
           </tr>
           {% endfor %}

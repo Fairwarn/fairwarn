@@ -237,6 +237,7 @@ def test_tls_fallback_stays_pinned(monkeypatch):
         if context.verify_mode == ssl.CERT_REQUIRED:
             error = ssl.SSLCertVerificationError("expired")
             error.verify_message = "certificate has expired"
+            error.verify_code = 10
             raise error
         return sock
 
@@ -259,6 +260,8 @@ def test_tls_fallback_stays_pinned(monkeypatch):
         ("*.example.co.uk",),
         True,
         "Certificate verification failed: certificate has expired",
+        10,
+        "certificate has expired",
     )
     assert events == [("connect", (PUBLIC_IP, 443)), ("sni", HOST)] * 2
 
