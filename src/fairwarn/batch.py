@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol, cast
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from fairwarn.branding import BrandProfile
 from fairwarn.checks.registry import evaluate_checks
@@ -52,6 +52,17 @@ _Outcome = tuple[PassiveSnapshot | None, Exception | None]
 _URL_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE | re.ASCII)
 _SLUG_FORBIDDEN = re.compile(r"[^a-z0-9]+")
 _SLUG_MAX_CHARS = 185
+_DISPLAY_CONTROLS = dict.fromkeys(
+    [
+        *range(0x20),
+        *range(0x7F, 0xA0),
+        0x061C,
+        0x200E,
+        0x200F,
+        *range(0x202A, 0x202F),
+        *range(0x2066, 0x206A),
+    ]
+)
 _NETWORK_CODES: frozenset[str] = frozenset(
     ("dns_timeout", "dns_no_address", "dns_failure", "connect_timeout", "connect_failure")
 )
@@ -63,6 +74,13 @@ class BatchEntry:
     target: str  # trimmed input, private to batch
     normalized_url: str | None
     duplicate_of: int | None  # first occurrence's physical line
+
+    @property
+    def display_url(self) -> str | None:
+        if self.normalized_url is None:
+            return None
+        # Keep the supplied spelling while omitting query and fragment values.
+        return self.target.partition("#")[0].partition("?")[0].translate(_DISPLAY_CONTROLS)
 
 
 @dataclass(frozen=True)
@@ -169,13 +187,6 @@ class _PlanItem:
     entry: BatchEntry
 
 
-def _display_url(normalized_url: str | None) -> str | None:
-    if normalized_url is None:
-        return None
-    parts = urlsplit(normalized_url)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path or "/", "", ""))
-
-
 def _failure_reason(exc: Exception) -> BatchReason:
     if isinstance(exc, ScanDeadlineError):
         return "deadline"
@@ -233,7 +244,7 @@ def run_batch(
 
     def finish_scan(entry: BatchEntry, outcome: _Outcome) -> BatchResult:
         snapshot, exc = outcome
-        display = _display_url(entry.normalized_url)
+        display = entry.display_url
         if exc is not None:
             return BatchResult(
                 entry.line, display, "failed", None, False, _failure_reason(exc), None
@@ -275,7 +286,7 @@ def run_batch(
         if item.kind == "duplicate":
             rows[entry.line] = BatchResult(
                 entry.line,
-                _display_url(entry.normalized_url),
+                entry.display_url,
                 "duplicate",
                 None,
                 False,
@@ -346,7 +357,7 @@ def run_batch(
         if item.kind == "scan":
             rows[entry.line] = BatchResult(
                 entry.line,
-                _display_url(entry.normalized_url),
+                entry.display_url,
                 "not_run",
                 None,
                 False,

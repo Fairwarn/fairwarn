@@ -3,9 +3,14 @@ import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from html import unescape
 from importlib.resources import files
 
+import pytest
+
 from fairwarn.branding import BrandProfile
+from fairwarn.checks import make_finding
+from fairwarn.checks.registry import load_catalog
 from fairwarn.models import CheckAssessment, Citation, Finding, QuoteItem, QuoteSummary, ScanReport
 from fairwarn.render.html_report import render_html
 from fairwarn.render.json_report import render_json
@@ -120,6 +125,23 @@ def test_takeaway_branches_and_quote_coverage():
     html = render_html(replace(base, findings=(second, base.findings[0]), quote=quote))
     assert "Covers: Title, Second" in html
     assert "a priced quote is included below" in html
+
+
+@pytest.mark.parametrize(
+    ("check_id", "title"),
+    [
+        ("missing-caa", "No CAA answer for the queried host"),
+        ("missing-dnssec", "No DNSKEY answer for the queried name"),
+    ],
+)
+def test_takeaway_recommends_reviewing_dns_observations(check_id, title):
+    finding = make_finding(load_catalog()[check_id], "confirmed", "No answer")
+    html = render_html(replace(report(), findings=(finding,), collection_warnings=()))
+    takeaway = html.split('aria-label="Executive takeaway">', 1)[1].split("</aside>", 1)[0]
+    assert unescape(takeaway) == (
+        f"Found 0 high-priority issues and 1 hardening gap across passive checks. "
+        f'Review "{title}" first.'
+    )
 
 
 def test_redirect_limit_is_explained_in_executive_takeaway():
