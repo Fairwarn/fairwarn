@@ -2,12 +2,19 @@ import re
 from collections.abc import Mapping, Sequence
 from urllib.parse import urlsplit
 
-from fairwarn.checks import make_finding
+from fairwarn.checks import demote_absence_claims, homepage_issue, make_finding
 from fairwarn.config import HSTS_MIN_MAX_AGE
-from fairwarn.models import HttpResult, PassiveSnapshot
+from fairwarn.models import CheckAssessment, HttpResult, PassiveSnapshot
 
 _MAX_AGE_RE = re.compile(r"max-age\s*=\s*(\d+)", re.IGNORECASE)
 _ABSENT = "(absent)"
+HSTS_CHECK_IDS = ("missing-hsts", "weak-hsts")
+HEADER_CHECK_IDS = (
+    "missing-csp",
+    "missing-framing-protection",
+    "missing-x-content-type-options",
+    "missing-referrer-policy",
+)
 
 
 def check_headers(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
@@ -70,6 +77,33 @@ def check_headers(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
 
 def header_values(response: HttpResult, name: str) -> list[str]:
     return [value for key, value in response.headers if key.casefold() == name]
+
+
+def headers_coverage(snapshot: PassiveSnapshot) -> dict[str, CheckAssessment]:
+    response = snapshot.homepage_response
+    if response is None:
+        reason = homepage_issue(snapshot)
+        return {
+            check_id: CheckAssessment(1, "error", reason)
+            for check_id in (*HSTS_CHECK_IDS, *HEADER_CHECK_IDS)
+        }
+    https_homepage = urlsplit(response.final_url or response.requested_url).scheme == "https"
+    if not https_homepage:
+        non_https = CheckAssessment(1, "skipped", "non_https")
+        coverage = {check_id: non_https for check_id in HSTS_CHECK_IDS}
+        coverage.update((check_id, CheckAssessment(1, "assessed")) for check_id in HEADER_CHECK_IDS)
+        return demote_absence_claims(coverage, snapshot, response)
+
+    coverage = {check_id: CheckAssessment(1, "assessed") for check_id in HEADER_CHECK_IDS}
+    coverage["missing-hsts"] = CheckAssessment(1, "assessed")
+    hsts_values = header_values(response, "strict-transport-security")
+    if not hsts_values:
+        coverage["weak-hsts"] = CheckAssessment(1, "skipped", "header_absent")
+    elif parse_max_age(hsts_values) is None:
+        coverage["weak-hsts"] = CheckAssessment(1, "skipped", "unparseable_hsts")
+    else:
+        coverage["weak-hsts"] = CheckAssessment(1, "assessed")
+    return demote_absence_claims(coverage, snapshot, response)
 
 
 def parse_max_age(values: Sequence[str]) -> int | None:

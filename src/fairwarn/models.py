@@ -1,13 +1,46 @@
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, get_args
 
 from fairwarn.config import MAX_EVIDENCE_CHARS
 
 Severity = Literal["high", "medium", "low"]
 Confidence = Literal["confirmed", "likely"]
 SEVERITY_RANK: dict[Severity, int] = {"high": 3, "medium": 2, "low": 1}
+
+AssessmentStatus = Literal["assessed", "skipped", "error"]
+CoverageReason = Literal[
+    "redirect_limit",
+    "homepage_blocked",
+    "http_error",
+    "dns_error",
+    "tls_error",
+    "parse_error",
+    "no_apex",
+    "no_response",
+    "non_https",
+    "truncated_body",
+    "empty_body",
+    "missing_observation",
+    "header_absent",
+    "unparseable_hsts",
+]
+ComparisonState = Literal["fixed", "remaining", "new", "could_not_verify"]
+ComparisonSide = Literal["before", "after", "both"]
+ComparisonReason = (
+    CoverageReason
+    | Literal[
+        "inactive_check",
+        "revision_mismatch",
+        "legacy_before_no_coverage",
+        "legacy_after_no_coverage",
+        "missing_coverage",
+    ]
+)
+
+ASSESSMENT_STATUSES = frozenset(get_args(AssessmentStatus))
+COVERAGE_REASONS = frozenset(get_args(CoverageReason))
 
 
 @dataclass(frozen=True)
@@ -122,6 +155,19 @@ class Finding:
 
 
 @dataclass(frozen=True)
+class CheckAssessment:
+    revision: int
+    status: AssessmentStatus
+    reason: CoverageReason | None = None
+
+
+@dataclass(frozen=True)
+class CheckRun:
+    findings: tuple[Finding, ...]
+    check_coverage: dict[str, CheckAssessment]
+
+
+@dataclass(frozen=True)
 class PricePackage:
     package_id: str
     name: str
@@ -153,6 +199,24 @@ class QuoteSummary:
 
 
 @dataclass(frozen=True)
+class ComparisonEntry:
+    id: str
+    state: ComparisonState
+    side: ComparisonSide
+    title: str
+    severity: Severity
+    reason: ComparisonReason | None = None
+
+
+@dataclass(frozen=True)
+class Comparison:
+    before_scanned_at_utc: datetime
+    before_fairwarn_version: str
+    before_schema_version: Literal[1, 2]
+    entries: tuple[ComparisonEntry, ...]
+
+
+@dataclass(frozen=True)
 class ScanReport:
     fairwarn_version: str
     target_url: str
@@ -163,6 +227,9 @@ class ScanReport:
     collection_warnings: tuple[str, ...]
     findings: tuple[Finding, ...]
     quote: QuoteSummary | None
+    schema_version: Literal[2] | None = None
+    check_coverage: dict[str, CheckAssessment] | None = None
+    comparison: Comparison | None = None
 
 
 _EVIDENCE_CONTROLS = dict.fromkeys(

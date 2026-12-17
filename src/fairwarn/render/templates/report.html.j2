@@ -167,6 +167,12 @@ pre {
 }
 
 .quote-frame { margin-top: 16px; }
+.comparison-frame {
+  margin-top: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
 table { width: 100%; border-collapse: collapse; }
 th, td {
   padding: 12px clamp(8px, 2.5vw, 24px);
@@ -174,7 +180,8 @@ th, td {
   vertical-align: top;
 }
 thead th { color: var(--ink-muted); font-size: 0.8125rem; font-weight: 600; }
-tbody td, tfoot th, tfoot td { border-top: 1px solid var(--border); }
+tbody td, tbody th, tfoot th, tfoot td { border-top: 1px solid var(--border); }
+tbody th { font-weight: 600; }
 .price { text-align: right; }
 tfoot { background: var(--surface-subtle); font-weight: 700; }
 tfoot th:first-child { border-end-start-radius: var(--radius); }
@@ -213,6 +220,10 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
 }
 .takeaway { margin-top: 20px; padding: 16px; border: 1px solid var(--border); border-radius: 8px; }
 .covered { display: block; margin-top: 6px; font-size: 0.875em; opacity: 0.75; }
+.state-fixed { color: light-dark(#1B7A3D, #7DD8A0); }
+.state-remaining { color: light-dark(#875004, #E7B46C); }
+.state-new { color: light-dark(#A12F32, #F1A2A3); }
+.state-could_not_verify { color: var(--ink-muted); }
 </style>
 </head>
 <body>
@@ -294,6 +305,33 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
       {% endfor %}
     </div>
   </section>
+
+  {% if report.comparison %}
+  <section aria-labelledby="comparison-title">
+    <h2 id="comparison-title">What changed</h2>
+    <div class="comparison-frame">
+      <table aria-labelledby="comparison-title">
+        <thead>
+          <tr><th scope="col">Check</th><th scope="col">Severity</th><th scope="col">Result</th></tr>
+        </thead>
+        <tbody>
+          {% for entry in report.comparison.entries %}
+          <tr>
+            <th scope="row">{{ entry.title }}</th>
+            <td><span class="pill severity {{ entry.severity }}">{{ entry.severity|capitalize }}</span></td>
+            <td>
+              <span class="pill state-{{ entry.state }}">{{ comparison_states[entry.state] }}</span>
+              {% if entry.reason %}
+              <span class="covered">{{ comparison_reasons[entry.reason] }}</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
 
   {% if report.quote is not none %}
   <section aria-labelledby="quote-title">

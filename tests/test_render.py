@@ -104,3 +104,87 @@ def test_redirect_limit_is_explained_in_executive_takeaway():
         takeaway = html.split('aria-label="Executive takeaway">', 1)[1].split("</aside>", 1)[0]
         assert "The homepage could not be assessed" in takeaway
         assert "redirect loop" in takeaway
+
+
+def schema_two_report():
+    from datetime import datetime as dt
+
+    from fairwarn.checks.registry import CHECK_REVISIONS
+    from fairwarn.models import CheckAssessment, Comparison, ComparisonEntry, ScanReport
+
+    finding = Finding(
+        "missing-hsts",
+        "<b>HSTS</b>",
+        "Headers",
+        "medium",
+        "confirmed",
+        "wrong",
+        "impact",
+        "effort",
+        "evidence",
+        (),
+        "p",
+    )
+    coverage = {check_id: CheckAssessment(1, "assessed", None) for check_id in CHECK_REVISIONS}
+    base = ScanReport(
+        "0.2.0",
+        "example.com",
+        "https://example.com/",
+        dt(2026, 3, 1, tzinfo=UTC),
+        "notice",
+        (),
+        (),
+        (finding,),
+        None,
+        2,
+        coverage,
+    )
+    comparison = Comparison(
+        dt(2026, 1, 1, tzinfo=UTC),
+        "0.1.1",
+        1,
+        (
+            ComparisonEntry(
+                "missing-hsts",
+                "could_not_verify",
+                "before",
+                "<b>HSTS</b>",
+                "medium",
+                "legacy_after_no_coverage",
+            ),
+            ComparisonEntry("weak-hsts", "new", "after", "Short max-age", "low", None),
+        ),
+    )
+    return replace(base, comparison=comparison)
+
+
+def test_html_renders_comparison_with_labels_and_escaping():
+    html = render_html(schema_two_report())
+    assert "What changed" in html
+    assert "&lt;b&gt;HSTS&lt;/b&gt;" in html
+    assert "<b>HSTS</b>" not in html
+    assert "Could not verify" in html and "New" in html
+    assert "this fix cannot be verified" in html
+    assert "state-could_not_verify" in html and "state-new" in html
+
+
+def test_html_omits_comparison_without_one():
+    assert "What changed" not in render_html(report())
+
+
+def test_json_schema_two_fields_and_null_reasons():
+    data = json.loads(render_json(schema_two_report()))
+    assert list(data)[-3:] == ["schema_version", "check_coverage", "comparison"]
+    assert data["schema_version"] == 2
+    assert data["check_coverage"]["missing-hsts"] == {
+        "revision": 1,
+        "status": "assessed",
+        "reason": None,
+    }
+    block = data["comparison"]
+    assert block["before_scanned_at_utc"] == "2026-01-01T00:00:00+00:00"
+    assert block["before_schema_version"] == 1
+    entries = {entry["id"]: entry for entry in block["entries"]}
+    assert entries["weak-hsts"]["reason"] is None
+    assert entries["missing-hsts"]["reason"] == "legacy_after_no_coverage"
+    assert [entry["id"] for entry in block["entries"]] == ["missing-hsts", "weak-hsts"]

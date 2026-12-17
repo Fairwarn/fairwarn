@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -60,7 +61,7 @@ def test_scan_outputs_json_and_threshold(monkeypatch, capsys):
     from types import SimpleNamespace
 
     import fairwarn.cli as cli
-    from fairwarn.models import Finding
+    from fairwarn.models import CheckRun, Finding
 
     snapshot = SimpleNamespace(
         target_input="https://example.com",
@@ -71,7 +72,7 @@ def test_scan_outputs_json_and_threshold(monkeypatch, capsys):
     )
     finding = Finding("a", "A", "x", "high", "confirmed", "a", "b", "c", "d", (), "p")
     monkeypatch.setattr(cli, "collect_snapshot", lambda url: snapshot)
-    monkeypatch.setattr(cli, "run_all_checks", lambda snapshot: (finding,))
+    monkeypatch.setattr(cli, "evaluate_checks", lambda snapshot: CheckRun((finding,), {}))
     assert main(["scan", "example.com", "--format", "json", "--fail-on", "high"]) == 1
     assert json.loads(capsys.readouterr().out)["findings"][0]["id"] == "a"
     assert main(["scan", "example.com", "--format", "json"]) == 0
@@ -99,6 +100,7 @@ def test_output_error(monkeypatch, capsys):
     from types import SimpleNamespace
 
     import fairwarn.cli as cli
+    from fairwarn.models import CheckRun
 
     snapshot = SimpleNamespace(
         target_input="x",
@@ -108,7 +110,7 @@ def test_output_error(monkeypatch, capsys):
         collection_warnings=(),
     )
     monkeypatch.setattr(cli, "collect_snapshot", lambda url: snapshot)
-    monkeypatch.setattr(cli, "run_all_checks", lambda snapshot: ())
+    monkeypatch.setattr(cli, "evaluate_checks", lambda snapshot: CheckRun((), {}))
     assert main(["scan", "x", "--output", "/nonexistent/path/report"]) == 2
     captured = capsys.readouterr()
     assert not captured.out and captured.err
@@ -168,3 +170,247 @@ def test_scan_reports_http_fallback_or_null_final_url(monkeypatch, capsys, redir
     ids = {finding["id"] for finding in report["findings"]}
     assert ("missing-csp" in ids) is not redirect_loop
     assert "missing-hsts" not in ids
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def test_diff_json_reports_comparison_entries(capsys):
+    code = main(
+        [
+            "diff",
+            str(FIXTURES / "v0.1.1-before.json"),
+            str(FIXTURES / "v0.1.1-after.json"),
+            "--format",
+            "json",
+        ]
+    )
+    assert code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["target_url"] == "http://example.com:80"
+    assert "schema_version" not in data and "check_coverage" not in data
+    entries = {entry["id"]: entry for entry in data["comparison"]["entries"]}
+    assert entries["missing-csp"]["state"] == "remaining"
+    assert entries["missing-hsts"]["state"] == "could_not_verify"
+    assert entries["missing-hsts"]["reason"] == "legacy_after_no_coverage"
+
+
+def test_diff_exit_codes_follow_after_findings(capsys):
+    argv = [
+        "diff",
+        str(FIXTURES / "v0.1.1-before.json"),
+        str(FIXTURES / "v0.1.1-after.json"),
+        "--format",
+        "json",
+        "--fail-on",
+    ]
+    assert main([*argv, "high"]) == 0
+    capsys.readouterr()
+    assert main([*argv, "medium"]) == 1
+    capsys.readouterr()
+    assert main([*argv, "low"]) == 1
+
+
+def test_diff_writes_html_by_default(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    code = main(["diff", str(FIXTURES / "v0.1.1-before.json"), str(FIXTURES / "v0.1.1-after.json")])
+    assert code == 0
+    html = (tmp_path / "fairwarn-report.html").read_text(encoding="utf-8")
+    assert "What changed" in html
+    assert "Could not verify" in html
+    assert "Remaining" in html
+    assert "this fix cannot be verified" in html
+
+
+def test_diff_target_mismatch_exits_two(capsys, tmp_path):
+    before = json.loads((FIXTURES / "v0.1.1-before.json").read_text(encoding="utf-8"))
+    before["target_url"] = "example.org"
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps(before), encoding="utf-8")
+    code = main(["diff", str(other), str(FIXTURES / "v0.1.1-after.json"), "--format", "json"])
+    assert code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "comparison targets differ (requested URL)" in captured.err
+
+
+def test_diff_final_url_mismatch_exits_two(capsys, tmp_path):
+    after = json.loads((FIXTURES / "v0.1.1-after.json").read_text(encoding="utf-8"))
+    after["final_url"] = "https://www.example.com/"
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps(after), encoding="utf-8")
+    code = main(["diff", str(FIXTURES / "v0.1.1-before.json"), str(other), "--format", "json"])
+    assert code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "comparison targets differ (final URL)" in captured.err
+
+
+def test_diff_refuses_to_overwrite_an_input(capsys, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    original = (FIXTURES / "v0.1.1-after.json").read_text(encoding="utf-8")
+    after = FIXTURES / "v0.1.1-after.json"
+    code = main(
+        [
+            "diff",
+            str(FIXTURES / "v0.1.1-before.json"),
+            str(after),
+            "--output",
+            str(after),
+        ]
+    )
+    assert code == 2
+    captured = capsys.readouterr()
+    assert not captured.out and "would overwrite input" in captured.err
+    assert (FIXTURES / "v0.1.1-after.json").read_text(encoding="utf-8") == original
+
+
+def test_diff_invalid_input_exits_two_with_short_diagnostic(capsys, tmp_path):
+    broken = tmp_path / "broken.json"
+    broken.write_text("{oops", encoding="utf-8")
+    code = main(["diff", str(broken), str(FIXTURES / "v0.1.1-after.json"), "--format", "json"])
+    assert code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "broken.json" in captured.err and "not valid JSON" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def mocked_scan_snapshot():
+    from datetime import UTC, datetime
+
+    from fairwarn.models import DnsRecords, HttpResult, PassiveSnapshot
+
+    return PassiveSnapshot(
+        "http://example.com:80",
+        "https://example.com/",
+        "example.com",
+        "example.com",
+        datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
+        DnsRecords((), (), (), (), (), (), (), ()),
+        HttpResult(
+            "https://example.com/",
+            "https://example.com/",
+            200,
+            (
+                ("x-frame-options", "DENY"),
+                ("x-content-type-options", "nosniff"),
+                ("referrer-policy", "no-referrer"),
+                ("strict-transport-security", "max-age=31536000"),
+            ),
+            (),
+            "<html></html>",
+            False,
+            (),
+            None,
+        ),
+        None,
+        None,
+        (),
+    )
+
+
+def test_scan_with_baseline_schema_and_comparison(monkeypatch, capsys):
+    import fairwarn.cli as cli
+
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: mocked_scan_snapshot())
+    argv = [
+        "scan",
+        "http://example.com:80",
+        "--baseline",
+        str(FIXTURES / "v0.1.1-before.json"),
+        "--format",
+        "json",
+    ]
+    assert main(argv) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["schema_version"] == 2
+    assert data["check_coverage"]["missing-hsts"]["status"] == "assessed"
+    assert data["check_coverage"]["weak-hsts"] == {
+        "revision": 1,
+        "status": "assessed",
+        "reason": None,
+    }
+    assert data["check_coverage"]["http-no-https-redirect"] == {
+        "revision": 1,
+        "status": "skipped",
+        "reason": "no_response",
+    }
+    entries = {entry["id"]: entry["state"] for entry in data["comparison"]["entries"]}
+    assert entries == {
+        "missing-csp": "remaining",
+        "missing-dmarc": "could_not_verify",
+        "missing-hsts": "fixed",
+        "missing-spf": "could_not_verify",
+    }
+
+
+def test_scan_baseline_matches_diff_entries(monkeypatch, capsys, tmp_path):
+    import fairwarn.cli as cli
+
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: mocked_scan_snapshot())
+    argv = [
+        "scan",
+        "http://example.com:80",
+        "--baseline",
+        str(FIXTURES / "v0.1.1-before.json"),
+        "--format",
+        "json",
+    ]
+    assert main(argv) == 0
+    scan_data = json.loads(capsys.readouterr().out)
+    saved = tmp_path / "after.json"
+    saved.write_text(json.dumps(scan_data), encoding="utf-8")
+    assert main(["diff", str(FIXTURES / "v0.1.1-before.json"), str(saved), "--format", "json"]) == 0
+    diff_data = json.loads(capsys.readouterr().out)
+    assert scan_data["comparison"] == diff_data["comparison"]
+
+
+def test_scan_baseline_mismatch_fails_before_collection(monkeypatch, capsys):
+    import fairwarn.cli as cli
+
+    def no_collection(url):
+        raise AssertionError("collection must not run")
+
+    monkeypatch.setattr(cli, "collect_snapshot", no_collection)
+    code = main(
+        [
+            "scan",
+            "other.example",
+            "--baseline",
+            str(FIXTURES / "v0.1.1-before.json"),
+            "--format",
+            "json",
+        ]
+    )
+    assert code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "comparison targets differ (requested URL)" in captured.err
+
+
+def test_scan_baseline_output_collision_checked_before_collection(monkeypatch, capsys, tmp_path):
+    import fairwarn.cli as cli
+
+    def no_collection(url):
+        raise AssertionError("collection must not run")
+
+    monkeypatch.setattr(cli, "collect_snapshot", no_collection)
+    baseline = tmp_path / "baseline.json"
+    original = (FIXTURES / "v0.1.1-before.json").read_text(encoding="utf-8")
+    baseline.write_text(original, encoding="utf-8")
+    code = main(
+        [
+            "scan",
+            "http://example.com:80",
+            "--baseline",
+            str(baseline),
+            "--output",
+            str(baseline),
+            "--format",
+            "json",
+        ]
+    )
+    assert code == 2
+    captured = capsys.readouterr()
+    assert not captured.out and "would overwrite input" in captured.err

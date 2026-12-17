@@ -1,16 +1,28 @@
 import argparse
+import os
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from fairwarn import __version__
-from fairwarn.checks.registry import run_all_checks
+from fairwarn.checks.registry import ACTIVE_REVISIONS, evaluate_checks
 from fairwarn.collector import collect_snapshot
-from fairwarn.errors import FairwarnError
+from fairwarn.comparison import compare_reports, requested_key, requested_target_key
+from fairwarn.errors import FairwarnError, ReportInputError
 from fairwarn.models import SEVERITY_RANK, ScanReport
+from fairwarn.output import write_report
 from fairwarn.pricing import build_quote, load_price_card
 from fairwarn.render.html_report import render_html
 from fairwarn.render.json_report import render_json
+from fairwarn.report_input import load_report
+
+_PASSIVE_NOTICE = "This passive scan inspected public DNS, TLS and homepage responses only."
+_NOT_CHECKED = (
+    "Subresources were not fetched and JavaScript was not executed.",
+    "Login tests, hidden-path probing and exploitation were not performed; "
+    "these require an authorized active test.",
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -27,6 +39,14 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--output")
     scan.add_argument("--prices", type=Path)
     scan.add_argument("--fail-on", choices=("low", "medium", "high"))
+    scan.add_argument("--baseline", type=Path, help="Compare against a saved Fairwarn JSON report.")
+    diff = commands.add_parser("diff", help="Compare two saved Fairwarn JSON reports.")
+    diff.add_argument("before")
+    diff.add_argument("after")
+    diff.add_argument("--format", choices=("html", "json"), default="html")
+    diff.add_argument("--output")
+    diff.add_argument("--prices", type=Path)
+    diff.add_argument("--fail-on", choices=("low", "medium", "high"))
     return parser
 
 
@@ -40,44 +60,97 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.print_help()
         return 0
     try:
-        card = load_price_card(args.prices) if args.prices else None
-        snapshot = collect_snapshot(args.url)
-        findings = run_all_checks(snapshot)
-        report = ScanReport(
-            __version__,
-            snapshot.target_input,
-            snapshot.https.final_url
-            or (snapshot.http_probe.final_url if snapshot.http_probe else None),
-            snapshot.scanned_at_utc,
-            "This passive scan inspected public DNS, TLS and homepage responses only.",
-            (
-                "Subresources were not fetched and JavaScript was not executed.",
-                "Login tests, hidden-path probing and exploitation were not performed; "
-                "these require an authorized active test.",
-            ),
-            snapshot.collection_warnings,
-            findings,
-            build_quote(findings, card) if card else None,
-        )
-        output = render_html(report) if args.format == "html" else render_json(report)
-        destination = (
-            args.output
-            if args.output is not None
-            else ("fairwarn-report.html" if args.format == "html" else "-")
-        )
-        if destination == "-":
-            sys.stdout.write(output)
-        else:
-            Path(destination).write_text(output, encoding="utf-8")
+        if args.command == "diff":
+            return _run_diff(args)
+        return _run_scan(args)
     except (FairwarnError, OSError) as exc:
         print(f"fairwarn: {exc}", file=sys.stderr)
         return 2
-    return int(
-        bool(
-            args.fail_on
-            and any(SEVERITY_RANK[f.severity] >= SEVERITY_RANK[args.fail_on] for f in findings)
-        )
+
+
+def _run_diff(args: argparse.Namespace) -> int:
+    before = load_report(Path(args.before))
+    after = load_report(Path(args.after))
+    card = load_price_card(args.prices) if args.prices else None
+    comparison = compare_reports(before, after, ACTIVE_REVISIONS)
+    quote = build_quote(after.findings, card) if card else after.quote
+    current = replace(after, quote=quote, comparison=comparison)
+    destination = _destination(args)
+    _refuse_output_collision(destination, (args.before, args.after, args.prices))
+    write_report(destination, _render(args, current))
+    return int(_breached(current.findings, args.fail_on))
+
+
+def _run_scan(args: argparse.Namespace) -> int:
+    baseline = load_report(args.baseline) if args.baseline else None
+    card = load_price_card(args.prices) if args.prices else None
+    if baseline is not None and requested_key(baseline) != requested_target_key(args.url):
+        raise ReportInputError("comparison targets differ (requested URL)")
+    destination = _destination(args)
+    _refuse_output_collision(destination, (args.baseline, args.prices))
+    snapshot = collect_snapshot(args.url)
+    run = evaluate_checks(snapshot)
+    findings = run.findings
+    report = ScanReport(
+        __version__,
+        snapshot.target_input,
+        snapshot.https.final_url
+        or (snapshot.http_probe.final_url if snapshot.http_probe else None),
+        snapshot.scanned_at_utc,
+        _PASSIVE_NOTICE,
+        _NOT_CHECKED,
+        snapshot.collection_warnings,
+        findings,
+        build_quote(findings, card) if card else None,
+        schema_version=2,
+        check_coverage=run.check_coverage,
     )
+    if baseline is not None:
+        comparison = compare_reports(baseline, report, ACTIVE_REVISIONS)
+        report = replace(report, comparison=comparison)
+    write_report(destination, _render(args, report))
+    return int(_breached(findings, args.fail_on))
+
+
+def _destination(args: argparse.Namespace) -> str:
+    if args.output is not None:
+        return args.output
+    return "fairwarn-report.html" if args.format == "html" else "-"
+
+
+def _render(args: argparse.Namespace, report: ScanReport) -> str:
+    if args.format == "html":
+        return render_html(report)
+    return render_json(report)
+
+
+def _breached(findings: Sequence, fail_on: str | None) -> bool:
+    return bool(
+        fail_on and any(SEVERITY_RANK[f.severity] >= SEVERITY_RANK[fail_on] for f in findings)
+    )
+
+
+def _refuse_output_collision(destination: str, inputs: Sequence[Path | None]) -> None:
+    """Refuse a report destination that would clobber a local input file."""
+    if destination == "-":
+        return
+    target = Path(destination)
+    try:
+        target_stat = os.stat(target)
+    except OSError:
+        target_stat = None
+    target_real = os.path.realpath(target)
+    for source in inputs:
+        if source is None:
+            continue
+        if os.path.realpath(source) == target_real:
+            raise FairwarnError(f"output {destination} would overwrite input {source}")
+        try:
+            source_stat = os.stat(source)
+        except OSError:
+            continue
+        if target_stat is not None and os.path.samestat(source_stat, target_stat):
+            raise FairwarnError(f"output {destination} would overwrite input {source}")
 
 
 if __name__ == "__main__":

@@ -3,11 +3,12 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
-from fairwarn.checks import make_finding
+from fairwarn.checks import demote_absence_claims, homepage_issue, make_finding
 from fairwarn.checks.headers import header_values
-from fairwarn.models import PassiveSnapshot
+from fairwarn.models import CheckAssessment, PassiveSnapshot
 
 _VERSION_RE = re.compile(r"\d+\.\d+")
+LEAK_CHECK_IDS = ("header-version-leak", "insecure-cookie-flags")
 
 
 def check_leaks(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
@@ -36,6 +37,15 @@ def check_leaks(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
             make_finding(catalog["insecure-cookie-flags"], "confirmed", "\n".join(unflagged))
         )
     return findings
+
+
+def leaks_coverage(snapshot: PassiveSnapshot) -> dict[str, CheckAssessment]:
+    response = snapshot.homepage_response
+    if response is None:
+        reason = homepage_issue(snapshot)
+        return {check_id: CheckAssessment(1, "error", reason) for check_id in LEAK_CHECK_IDS}
+    coverage = {check_id: CheckAssessment(1, "assessed") for check_id in LEAK_CHECK_IDS}
+    return demote_absence_claims(coverage, snapshot, response)
 
 
 def cookie_flag_evidence(cookie: str, scanned_at: datetime) -> str | None:

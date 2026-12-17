@@ -1,0 +1,59 @@
+{
+  "fairwarn_version": "0.1.1",
+  "target_url": "example.com",
+  "final_url": "https://example.com/",
+  "scanned_at_utc": "2026-01-01T00:00:00+00:00",
+  "passive_notice": "This passive scan inspected public DNS, TLS and homepage responses only.",
+  "not_checked": [
+    "Subresources were not fetched and JavaScript was not executed.",
+    "Login tests, hidden-path probing and exploitation were not performed; these require an authorized active test."
+  ],
+  "collection_warnings": [],
+  "findings": [
+    {
+      "id": "missing-csp",
+      "title": "Content-Security-Policy is missing",
+      "category": "Headers",
+      "severity": "medium",
+      "confidence": "confirmed",
+      "whats_wrong": "The response carries no Content-Security-Policy header, so the browser has no rules limiting which scripts and content the page may load.",
+      "what_could_happen": "If an injected script lands on the page, nothing limits what it can do: stolen sessions, redirected visitors, or loaded malicious code.",
+      "fix_effort": "Draft a policy, test it in report-only mode, then enforce it. Usually a few days on a content site.",
+      "evidence": "https://example.com/ (status 200) sent no Content-Security-Policy header",
+      "citations": [
+        {
+          "label": "OWASP CSP Cheat Sheet",
+          "url": "https://cheatsheetseries.owasp.org/cheatsheets/Content_Security_Policy_Cheat_Sheet.html"
+        },
+        {
+          "label": "CWE-693",
+          "url": "https://cwe.mitre.org/data/definitions/693.html"
+        }
+      ],
+      "fix_package": "security-headers"
+    },
+    {
+      "id": "missing-hsts",
+      "title": "Strict-Transport-Security is missing",
+      "category": "Headers",
+      "severity": "medium",
+      "confidence": "confirmed",
+      "whats_wrong": "The HTTPS response carries no Strict-Transport-Security header, so browsers are free to try plain HTTP on later visits.",
+      "what_could_happen": "An attacker on the network can downgrade a visitor to HTTP and read or change the traffic.",
+      "fix_effort": "Add one response header line with a long max-age. Minutes of work after checking subdomains.",
+      "evidence": "https://example.com/ (status 200) sent no Strict-Transport-Security header",
+      "citations": [
+        {
+          "label": "RFC 6797",
+          "url": "https://www.rfc-editor.org/rfc/rfc6797"
+        },
+        {
+          "label": "OWASP Secure Headers",
+          "url": "https://owasp.org/www-project-secure-headers/"
+        }
+      ],
+      "fix_package": "security-headers"
+    }
+  ],
+  "quote": null
+}

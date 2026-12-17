@@ -1,9 +1,9 @@
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
-from fairwarn.checks import make_finding
+from fairwarn.checks import fetch_issue, make_finding
 from fairwarn.config import CERT_EXPIRY_WARN_DAYS
-from fairwarn.models import PassiveSnapshot, sanitize_evidence
+from fairwarn.models import CheckAssessment, PassiveSnapshot, sanitize_evidence
 
 # Same text the collector prefixes to TLS errors after a failed certificate verification.
 _CERT_ERROR_PREFIX = "Certificate verification failed:"
@@ -93,3 +93,79 @@ def _https_transport_failed(snapshot: PassiveSnapshot) -> bool:
         return False
     tls_error = snapshot.tls.error if snapshot.tls is not None else None
     return not (tls_error and tls_error.startswith(_CERT_ERROR_PREFIX))
+
+
+def tls_coverage(snapshot: PassiveSnapshot) -> dict[str, CheckAssessment]:
+    coverage = {}
+    https = snapshot.https
+    if https.is_assessable:
+        if https.final_url is None:
+            coverage["https-unavailable"] = CheckAssessment(1, "skipped", "missing_observation")
+        elif urlsplit(https.final_url).scheme == "https":
+            coverage["https-unavailable"] = CheckAssessment(1, "assessed")
+        else:
+            coverage["https-unavailable"] = CheckAssessment(1, "skipped", "non_https")
+    else:
+        issue = fetch_issue(https) or "http_error"
+        coverage["https-unavailable"] = CheckAssessment(1, "error", issue)
+
+    probe = snapshot.http_probe
+    if probe is None:
+        coverage["http-no-https-redirect"] = CheckAssessment(1, "skipped", "no_response")
+    elif probe.is_assessable:
+        if probe.final_url is None:
+            coverage["http-no-https-redirect"] = CheckAssessment(
+                1, "skipped", "missing_observation"
+            )
+        elif urlsplit(probe.final_url).scheme == "https":
+            coverage["http-no-https-redirect"] = CheckAssessment(1, "assessed")
+        else:
+            coverage["http-no-https-redirect"] = CheckAssessment(1, "skipped", "non_https")
+    else:
+        issue = fetch_issue(probe) or "http_error"
+        coverage["http-no-https-redirect"] = CheckAssessment(1, "error", issue)
+
+    tls = snapshot.tls
+    if tls is None:
+        missing = CheckAssessment(1, "skipped", "missing_observation")
+        coverage.update(
+            {
+                "tls-cert-expired": missing,
+                "tls-cert-expiring": missing,
+                "tls-cert-mismatch": missing,
+                "tls-cert-untrusted": missing,
+                "tls-weak-version": missing,
+            }
+        )
+    elif tls.error:
+        tls_error = CheckAssessment(1, "error", "tls_error")
+        coverage.update(
+            {
+                "tls-cert-expired": tls_error,
+                "tls-cert-expiring": tls_error,
+                "tls-cert-mismatch": tls_error,
+                "tls-cert-untrusted": tls_error,
+                "tls-weak-version": tls_error,
+            }
+        )
+    else:
+        observed = (
+            CheckAssessment(1, "assessed")
+            if tls.not_after_utc is not None
+            else CheckAssessment(1, "skipped", "missing_observation")
+        )
+        coverage["tls-cert-expired"] = observed
+        coverage["tls-cert-expiring"] = observed
+        coverage["tls-cert-mismatch"] = (
+            CheckAssessment(1, "assessed")
+            if tls.hostname_matches is True
+            else CheckAssessment(1, "skipped", "missing_observation")
+        )
+        verified = (
+            CheckAssessment(1, "assessed")
+            if tls.protocol is not None
+            else CheckAssessment(1, "skipped", "missing_observation")
+        )
+        coverage["tls-cert-untrusted"] = verified
+        coverage["tls-weak-version"] = verified
+    return coverage

@@ -1,14 +1,26 @@
+from collections.abc import Mapping
+from dataclasses import replace
 from importlib.resources import files
+from types import MappingProxyType
 
 import yaml
 
 from fairwarn.checks import CheckFn
-from fairwarn.checks.email import check_email
-from fairwarn.checks.headers import check_headers
-from fairwarn.checks.leaks import check_leaks
-from fairwarn.checks.page import check_page
-from fairwarn.checks.tls import check_tls
-from fairwarn.models import SEVERITY_RANK, CheckMeta, Citation, Finding, PassiveSnapshot
+from fairwarn.checks.email import check_email, email_coverage
+from fairwarn.checks.headers import check_headers, headers_coverage
+from fairwarn.checks.leaks import check_leaks, leaks_coverage
+from fairwarn.checks.page import check_page, page_coverage
+from fairwarn.checks.tls import check_tls, tls_coverage
+from fairwarn.errors import CheckEvaluationError, FairwarnError
+from fairwarn.models import (
+    SEVERITY_RANK,
+    CheckAssessment,
+    CheckMeta,
+    CheckRun,
+    Citation,
+    Finding,
+    PassiveSnapshot,
+)
 
 CHECK_MODULES: tuple[CheckFn, ...] = (
     check_tls,
@@ -16,6 +28,70 @@ CHECK_MODULES: tuple[CheckFn, ...] = (
     check_leaks,
     check_page,
     check_email,
+)
+
+# One predicate revision per finding ID. Bump the revision only when the predicate
+# changes incompatibly; never reuse a retired ID.
+CHECK_REVISIONS: dict[str, int] = {
+    "https-unavailable": 1,
+    "http-no-https-redirect": 1,
+    "tls-cert-untrusted": 1,
+    "tls-cert-expired": 1,
+    "tls-cert-mismatch": 1,
+    "tls-cert-expiring": 1,
+    "tls-weak-version": 1,
+    "missing-hsts": 1,
+    "weak-hsts": 1,
+    "missing-csp": 1,
+    "missing-framing-protection": 1,
+    "missing-x-content-type-options": 1,
+    "missing-referrer-policy": 1,
+    "header-version-leak": 1,
+    "insecure-cookie-flags": 1,
+    "mixed-content-static": 1,
+    "cms-version-exposure": 1,
+    "missing-spf": 1,
+    "invalid-spf": 1,
+    "missing-dmarc": 1,
+    "weak-dmarc": 1,
+}
+ACTIVE_REVISIONS: Mapping[str, int] = MappingProxyType(CHECK_REVISIONS)
+
+# Predicate revisions as they shipped in v0.1.1. Frozen history: v0.1 reports carry no
+# per-check coverage, so this map decides whether a legacy presence can support a
+# Fixed or New claim. Keep it independent of the current catalog.
+LEGACY_V01_REVISIONS: Mapping[str, int] = MappingProxyType(
+    {
+        "cms-version-exposure": 1,
+        "header-version-leak": 1,
+        "http-no-https-redirect": 1,
+        "https-unavailable": 1,
+        "insecure-cookie-flags": 1,
+        "invalid-spf": 1,
+        "missing-csp": 1,
+        "missing-dmarc": 1,
+        "missing-framing-protection": 1,
+        "missing-hsts": 1,
+        "missing-referrer-policy": 1,
+        "missing-spf": 1,
+        "missing-x-content-type-options": 1,
+        "mixed-content-static": 1,
+        "tls-cert-expired": 1,
+        "tls-cert-expiring": 1,
+        "tls-cert-mismatch": 1,
+        "tls-cert-untrusted": 1,
+        "tls-weak-version": 1,
+        "weak-dmarc": 1,
+        "weak-hsts": 1,
+    }
+)
+
+_CHECKS = (
+    (check_tls, tls_coverage),
+    (check_headers, headers_coverage),
+    (check_leaks, leaks_coverage),
+    (check_page, page_coverage),
+    (check_email, email_coverage),
 )
 
 _SEVERITIES = frozenset({"high", "medium", "low"})
@@ -40,11 +116,32 @@ def load_catalog() -> dict[str, CheckMeta]:
 
 
 def run_all_checks(snapshot: PassiveSnapshot) -> tuple[Finding, ...]:
+    return evaluate_checks(snapshot).findings
+
+
+def evaluate_checks(snapshot: PassiveSnapshot) -> CheckRun:
     catalog = load_catalog()
-    findings = [finding for check in CHECK_MODULES for finding in check(snapshot, catalog)]
-    return tuple(
-        sorted(findings, key=lambda finding: (-SEVERITY_RANK[finding.severity], finding.id))
-    )
+    findings: list[Finding] = []
+    coverage: dict[str, CheckAssessment] = {}
+    for check, coverage_fn in _CHECKS:
+        try:
+            emitted = check(snapshot, catalog)
+            entries = coverage_fn(snapshot)
+        except FairwarnError:
+            raise
+        except Exception:
+            raise CheckEvaluationError(f"check evaluation failed in {check.__name__}") from None
+        findings.extend(emitted)
+        emitted_ids = {finding.id for finding in emitted}
+        for check_id, entry in entries.items():
+            revision = CHECK_REVISIONS[check_id]
+            if check_id in emitted_ids:
+                entry = CheckAssessment(revision, "assessed", None)
+            else:
+                entry = replace(entry, revision=revision)
+            coverage[check_id] = entry
+    ordered = sorted(findings, key=lambda finding: (-SEVERITY_RANK[finding.severity], finding.id))
+    return CheckRun(tuple(ordered), {check_id: coverage[check_id] for check_id in sorted(coverage)})
 
 
 def parse_check(check_id: str, entry: object) -> CheckMeta:

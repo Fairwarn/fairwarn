@@ -6,9 +6,27 @@ from importlib.resources import files
 
 import pytest
 
+import fairwarn.checks.email as email
+import fairwarn.checks.headers as headers
+import fairwarn.checks.leaks as leaks
+import fairwarn.checks.page as page
 import fairwarn.checks.registry as registry
-from fairwarn.checks.registry import CHECK_MODULES, load_catalog, run_all_checks
-from fairwarn.models import DnsRecords, HttpHop, HttpResult, PassiveSnapshot, TlsInfo
+from fairwarn.checks.registry import (
+    CHECK_MODULES,
+    CHECK_REVISIONS,
+    evaluate_checks,
+    load_catalog,
+    run_all_checks,
+)
+from fairwarn.errors import CheckEvaluationError
+from fairwarn.models import (
+    CheckAssessment,
+    DnsRecords,
+    HttpHop,
+    HttpResult,
+    PassiveSnapshot,
+    TlsInfo,
+)
 
 SCANNED_AT = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 HOST = "shop.example"
@@ -908,3 +926,176 @@ def test_library_and_plugin_versions_are_not_cms_versions(path):
 def test_wordpress_core_asset_version_is_detected_without_generator(path):
     body = f'<link href="{path}?ver=6.4.2">'
     assert ids(run_all_checks(snapshot(https=https(body_text=body)))) == ["cms-version-exposure"]
+
+
+def test_evaluate_checks_clean_site_assesses_every_check():
+    run = evaluate_checks(snapshot())
+    assert run.findings == ()
+    assert set(run.check_coverage) == ALL_IDS
+    assert list(run.check_coverage) == sorted(ALL_IDS)
+    assert all(entry.status == "assessed" for entry in run.check_coverage.values())
+    assert all(
+        entry.revision == CHECK_REVISIONS[check_id]
+        for check_id, entry in run.check_coverage.items()
+    )
+
+
+def test_evaluate_checks_matches_run_all_checks():
+    for _, _, overrides in TRIGGERS:
+        assert evaluate_checks(snapshot(**overrides)).findings == run_all_checks(
+            snapshot(**overrides)
+        )
+
+
+def test_emitted_findings_are_assessed_without_reason():
+    for _, _, overrides in TRIGGERS:
+        run = evaluate_checks(snapshot(**overrides))
+        for check in run.findings:
+            assert run.check_coverage[check.id] == CheckAssessment(
+                CHECK_REVISIONS[check.id], "assessed", None
+            )
+
+
+def test_absent_hsts_skips_only_the_weak_hsts_absence_claim():
+    run = evaluate_checks(snapshot(https=NO_HSTS))
+    assert run.check_coverage["missing-hsts"].status == "assessed"
+    assert run.check_coverage["weak-hsts"] == CheckAssessment(1, "skipped", "header_absent")
+
+
+def test_present_hsts_assesses_both_hsts_checks():
+    run = evaluate_checks(snapshot(https=SHORT_HSTS))
+    assert run.check_coverage["missing-hsts"].status == "assessed"
+    assert run.check_coverage["weak-hsts"].status == "assessed"
+
+
+def test_unparseable_hsts_skips_the_weak_hsts_absence_claim():
+    header = with_header("strict-transport-security", "prefetch")
+    run = evaluate_checks(snapshot(https=https(headers=header)))
+    assert run.check_coverage["missing-hsts"].status == "assessed"
+    assert run.check_coverage["weak-hsts"] == CheckAssessment(1, "skipped", "unparseable_hsts")
+
+
+def test_http_fallback_homepage_keeps_header_checks_but_not_hsts():
+    run = evaluate_checks(snapshot(https=BROKEN_HTTPS, http_probe=HTTP_FALLBACK, tls=None))
+    for check_id in ("missing-hsts", "weak-hsts", "mixed-content-static"):
+        assert run.check_coverage[check_id] == CheckAssessment(1, "skipped", "non_https")
+    # The bare fallback probe carries no body, so page checks stay unassessed.
+    for check_id in page.PAGE_CHECK_IDS:
+        assert run.check_coverage[check_id].status == "skipped"
+    for check_id in (
+        "missing-csp",
+        "missing-framing-protection",
+        "header-version-leak",
+        "insecure-cookie-flags",
+    ):
+        assert run.check_coverage[check_id].status == "assessed"
+    assert run.check_coverage["https-unavailable"].status == "assessed"
+    assert run.check_coverage["http-no-https-redirect"].status == "assessed"
+    for check_id in ("tls-cert-expired", "tls-cert-mismatch", "tls-weak-version"):
+        assert run.check_coverage[check_id] == CheckAssessment(1, "skipped", "missing_observation")
+
+
+def test_failed_homepage_fetch_reports_collection_error():
+    dead_probe = probe(
+        error="Connection refused", final_url=None, status_code=None, hops=(), body_text=""
+    )
+    run = evaluate_checks(snapshot(https=BROKEN_HTTPS, http_probe=dead_probe, tls=None))
+    for check_id in (*headers.HSTS_CHECK_IDS, *headers.HEADER_CHECK_IDS):
+        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "http_error")
+    assert run.check_coverage["https-unavailable"] == CheckAssessment(1, "error", "http_error")
+
+
+def test_blocked_homepage_reports_homepage_blocked():
+    fields = dict(status_code=403, headers=(), set_cookies=(), body_text="")
+    run = evaluate_checks(
+        snapshot(https=https(**fields), http_probe=replace(HTTP_FALLBACK, **fields), tls=None)
+    )
+    for check_id in (
+        *headers.HSTS_CHECK_IDS,
+        *headers.HEADER_CHECK_IDS,
+        *leaks.LEAK_CHECK_IDS,
+        *page.PAGE_CHECK_IDS,
+    ):
+        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "homepage_blocked")
+
+
+def test_redirect_limited_probe_reports_redirect_limit():
+    limited = probe(
+        final_url=None,
+        status_code=302,
+        error="Redirect limit reached",
+        hops=(HttpHop(f"http://{HOST}/", 302, f"http://{HOST}/next"),),
+    )
+    run = evaluate_checks(snapshot(http_probe=limited))
+    assert run.check_coverage["http-no-https-redirect"] == CheckAssessment(
+        1, "error", "redirect_limit"
+    )
+
+
+def test_missing_probe_reports_no_response():
+    run = evaluate_checks(snapshot(http_probe=None))
+    assert run.check_coverage["http-no-https-redirect"] == CheckAssessment(
+        1, "skipped", "no_response"
+    )
+
+
+def test_truncated_body_skips_page_checks_but_not_header_checks():
+    truncated = https(body_text="<html>", body_truncated=True)
+    run = evaluate_checks(snapshot(https=truncated))
+    for check_id in page.PAGE_CHECK_IDS:
+        assert run.check_coverage[check_id] == CheckAssessment(1, "skipped", "truncated_body")
+    assert run.check_coverage["missing-csp"].status == "assessed"
+    assert run.check_coverage["insecure-cookie-flags"].status == "assessed"
+
+
+def test_empty_body_skips_page_checks():
+    run = evaluate_checks(snapshot(https=https(body_text="")))
+    for check_id in page.PAGE_CHECK_IDS:
+        assert run.check_coverage[check_id] == CheckAssessment(1, "skipped", "empty_body")
+
+
+def test_unknown_apex_skips_email_checks():
+    run = evaluate_checks(snapshot(dns=EMPTY_DNS, apex_domain=None))
+    for check_id in email.SPF_CHECK_IDS + email.DMARC_CHECK_IDS:
+        assert run.check_coverage[check_id] == CheckAssessment(1, "skipped", "no_apex")
+
+
+def test_dns_errors_mark_only_the_matching_checks():
+    dns = replace(CLEAN_DNS, apex_txt=(), dmarc_txt=(), errors=(("apex_txt", "timeout"),))
+    run = evaluate_checks(snapshot(dns=dns))
+    for check_id in email.SPF_CHECK_IDS:
+        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "dns_error")
+    for check_id in email.DMARC_CHECK_IDS:
+        assert run.check_coverage[check_id].status == "assessed"
+
+
+def test_tls_error_marks_all_tls_checks():
+    run = evaluate_checks(snapshot(tls=good_tls(error="[Errno 113] No route to host")))
+    for check_id in (
+        "tls-cert-expired",
+        "tls-cert-expiring",
+        "tls-cert-mismatch",
+        "tls-cert-untrusted",
+        "tls-weak-version",
+    ):
+        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "tls_error")
+
+
+def test_partial_tls_observations_skip_absence_claims():
+    run = evaluate_checks(snapshot(tls=good_tls(hostname_matches=None, not_after_utc=None)))
+    missing = CheckAssessment(1, "skipped", "missing_observation")
+    assert run.check_coverage["tls-cert-expired"] == missing
+    assert run.check_coverage["tls-cert-expiring"] == missing
+    assert run.check_coverage["tls-cert-mismatch"] == missing
+    assert run.check_coverage["tls-cert-untrusted"].status == "assessed"
+    assert run.check_coverage["tls-weak-version"].status == "assessed"
+
+
+def test_coverage_wraps_unexpected_evaluator_failures(monkeypatch):
+    def broken(snapshot_arg, catalog):
+        raise ValueError("unexpected")
+
+    patched = ((broken, email.email_coverage), *registry._CHECKS[1:])
+    monkeypatch.setattr(registry, "_CHECKS", patched)
+    with pytest.raises(CheckEvaluationError, match="check evaluation failed"):
+        evaluate_checks(snapshot())
