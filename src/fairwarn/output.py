@@ -85,11 +85,20 @@ class BatchOutput:
         self.path = directory
         self._protected = protected
         self._dir_fd: int | None = None
+        self._compare_dir: Path | None = None
         self._index_fd: int | None = None
         self._index_written = False
 
     def __enter__(self) -> Self:
         _require_dirfd_support()
+        # The comparison root is captured once, before anything on the live
+        # pathname can be swapped; later collision checks append the basename
+        # to it and never re-resolve the tree.
+        compare_dir = self.path.resolve()
+        candidate = compare_dir / _INDEX_NAME
+        for protected in self._protected:
+            if candidate == protected.path:
+                raise FairwarnError(f"output {_INDEX_NAME} would overwrite input {protected.path}")
         flags = (
             os.O_RDONLY
             | getattr(os, "O_DIRECTORY", 0)
@@ -102,6 +111,7 @@ class BatchOutput:
             reason = exc.strerror or "could not open output directory"
             raise FairwarnError(f"Invalid output directory {self.path}: {reason}") from None
         self._dir_fd = dir_fd
+        self._compare_dir = compare_dir
         try:
             reserved = os.open(
                 _INDEX_NAME,
@@ -114,6 +124,12 @@ class BatchOutput:
             reason = exc.strerror or "could not reserve index.html"
             raise FairwarnError(f"Could not reserve index.html in {self.path}: {reason}") from None
         self._index_fd = reserved
+        created = os.fstat(reserved)
+        for protected in self._protected:
+            if _identity(created) == protected.identity:
+                self._unlink_reservation()
+                self._close()
+                raise FairwarnError(f"output {_INDEX_NAME} would overwrite input {protected.path}")
         return self
 
     def __exit__(
@@ -123,16 +139,21 @@ class BatchOutput:
         traceback: TracebackType | None,
     ) -> None:
         if self._dir_fd is not None and self._index_fd is not None and not self._index_written:
-            # Publication never completed: remove the reservation only while it
-            # is still the exact file this descriptor created.
-            try:
-                current = os.stat(_INDEX_NAME, dir_fd=self._dir_fd, follow_symlinks=False)
-                created = os.fstat(self._index_fd)
-                if _identity(current) == _identity(created):
-                    os.unlink(_INDEX_NAME, dir_fd=self._dir_fd)
-            except OSError:
-                pass
+            # Publication never completed: drop the reservation.
+            self._unlink_reservation()
         self._close()
+
+    def _unlink_reservation(self) -> None:
+        """Remove the reservation only while it is still the file created."""
+        if self._dir_fd is None or self._index_fd is None:
+            return
+        try:
+            current = os.stat(_INDEX_NAME, dir_fd=self._dir_fd, follow_symlinks=False)
+            created = os.fstat(self._index_fd)
+            if _identity(current) == _identity(created):
+                os.unlink(_INDEX_NAME, dir_fd=self._dir_fd)
+        except OSError:
+            pass
 
     def write_report(self, name: str, contents: bytes) -> None:
         fd = self._create_exclusive(name)
@@ -159,9 +180,13 @@ class BatchOutput:
             raise FairwarnError(f"Invalid report file name {name!r}")
         if len(name.encode("utf-8")) > 255:
             raise FairwarnError(f"Report file name {name!r} is too long")
-        # Only an input at the candidate's own resolved path blocks the write;
+        dir_fd, compare_dir = self._require_pinned()
+        # Only an input at the candidate's own captured path blocks the write;
         # an unrelated file elsewhere with the same basename is not a collision.
-        candidate = (self.path / name).resolve()
+        # The basename joins the captured root lexically and is never resolved
+        # against the live tree, so renames and recreated symlinks cannot sway
+        # the check away from the pinned directory.
+        candidate = compare_dir / name
         for protected in self._protected:
             if candidate == protected.path:
                 raise FairwarnError(f"output {name} would overwrite input {protected.path}")
@@ -170,7 +195,7 @@ class BatchOutput:
                 name,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                 _REPORT_MODE,
-                dir_fd=self._require_dir_fd(),
+                dir_fd=dir_fd,
             )
         except FileExistsError:
             raise FairwarnError(f"Report file {name} already exists") from None
@@ -189,10 +214,10 @@ class BatchOutput:
         except OSError:
             pass
 
-    def _require_dir_fd(self) -> int:
-        if self._dir_fd is None:
+    def _require_pinned(self) -> tuple[int, Path]:
+        if self._dir_fd is None or self._compare_dir is None:
             raise FairwarnError("Output directory is not open")
-        return self._dir_fd
+        return self._dir_fd, self._compare_dir
 
     def _close(self) -> None:
         index_fd, self._index_fd = self._index_fd, None

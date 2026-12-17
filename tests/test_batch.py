@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+import signal
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -371,6 +372,21 @@ def test_batch_output_refuses_preexisting_or_symlinked_index(tmp_path):
     assert (tmp_path / "elsewhere").read_text(encoding="utf-8") == "elsewhere"
 
 
+def test_batch_output_refuses_an_index_at_a_protected_input_path(tmp_path):
+    out_dir = tmp_path / "reports"
+    out_dir.mkdir()
+    target_list = out_dir / "index.html"
+    target_list.write_text("example.com\n", encoding="utf-8")
+    info = os.stat(target_list)
+    protected = (ProtectedInput(target_list.resolve(), (info.st_dev, info.st_ino)),)
+    moved_aside = tmp_path / "clients-moved.txt"
+    os.rename(target_list, moved_aside)  # the operator moves the list after preflight
+    with pytest.raises(FairwarnError, match="would overwrite input"):
+        BatchOutput(out_dir, protected).__enter__()
+    assert moved_aside.read_text(encoding="utf-8") == "example.com\n"
+    assert not (out_dir / "index.html").exists()
+
+
 def test_batch_output_refuses_fifo_at_report_name(tmp_path):
     out_dir = tmp_path / "reports"
     out_dir.mkdir()
@@ -441,6 +457,31 @@ def test_batch_output_writes_to_pinned_directory_after_ancestor_rename(tmp_path)
     assert (moved / "reports" / "site.example-abc.html").read_bytes() == b"<html></html>"
     assert (moved / "reports" / "index.html").read_bytes() == b"<html>index</html>"
     assert not (tmp_path / "parent").exists()
+
+
+def test_batch_output_ignores_a_rebuilt_path_with_a_symlinked_report_name(tmp_path):
+    parent = tmp_path / "parent"
+    out_dir = parent / "reports"
+    out_dir.mkdir(parents=True)
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    secret = vault / "secret.txt"
+    secret.write_text("keep", encoding="utf-8")
+    info = os.stat(secret)
+    protected = (ProtectedInput(secret.resolve(), (info.st_dev, info.st_ino)),)
+    moved = tmp_path / "moved"
+    with BatchOutput(out_dir, protected) as output:
+        os.rename(parent, moved)
+        out_dir.mkdir(parents=True)  # the old pathname is rebuilt live
+        os.symlink(secret, out_dir / "site.example-abc.html")
+        # The basename is free in the pinned directory, so the write must land
+        # there instead of consulting the rebuilt live path and its symlink.
+        output.write_report("site.example-abc.html", b"<html></html>")
+        output.write_index(b"<html>index</html>")
+    assert (moved / "reports" / "site.example-abc.html").read_bytes() == b"<html></html>"
+    assert (out_dir / "site.example-abc.html").is_symlink()
+    assert secret.read_text(encoding="utf-8") == "keep"
+    assert (moved / "reports" / "index.html").read_bytes() == b"<html>index</html>"
 
 
 def test_batch_output_index_goes_to_retained_descriptor_not_a_swapped_path(tmp_path):
@@ -824,6 +865,29 @@ def test_batch_cancellation_during_publication_exits_two_and_keeps_the_index(mon
     assert summary.stop_reason == "interrupted"
     assert summary.exit_code == 2
     assert summary.rows[0].status == "complete"
+
+
+def test_cli_batch_sigint_during_output_cleanup_exits_two_and_keeps_the_index(
+    monkeypatch, tmp_path, capsys
+):
+    list_file = write_list(tmp_path, "example.com\n")
+    out_dir = tmp_path / "reports"
+    out_dir.mkdir()
+    scanner = FakeScanner({"example.com": snapshot("https://example.com/")})
+    monkeypatch.setattr(cli, "scan_target", scanner)
+
+    class SignalledOutput(BatchOutput):
+        def __exit__(self, exc_type, exc, traceback):
+            os.kill(os.getpid(), signal.SIGINT)  # a real Ctrl-C lands during cleanup
+            return super().__exit__(exc_type, exc, traceback)
+
+    monkeypatch.setattr(cli, "BatchOutput", SignalledOutput)
+    # The scheduler finished clean, so the interrupt arrives between its return
+    # and the CLI's handler restoration; the run must still exit 2.
+    assert cli.main(["batch", str(list_file), "--out-dir", str(out_dir)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out.strip() == str(out_dir / "index.html")
+    assert (out_dir / "index.html").exists()
 
 
 def test_batch_deadline_stops_scheduling(tmp_path):

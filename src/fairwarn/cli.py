@@ -226,6 +226,10 @@ def _run_batch(args: argparse.Namespace) -> int:
         print(args.out_dir / "index.html")
     elif summary.index_error is not None:
         print(f"fairwarn: {summary.index_error}", file=sys.stderr)
+    if cancelled.is_set():
+        # A first Ctrl-C that landed during output cleanup or handler
+        # restoration still fails the run; the completed index stands.
+        return 2
     return summary.exit_code
 
 
