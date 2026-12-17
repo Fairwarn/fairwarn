@@ -1,4 +1,5 @@
 https-unavailable:
+  check_name: HTTPS availability
   title: HTTPS is unavailable
   category: HTTPS/TLS
   severity: high
@@ -19,6 +20,7 @@ https-unavailable:
   fix_package: tls-hardening
 
 http-no-https-redirect:
+  check_name: HTTP redirect to HTTPS
   title: HTTP traffic is not redirected to HTTPS
   category: HTTPS/TLS
   severity: high
@@ -38,6 +40,7 @@ http-no-https-redirect:
   fix_package: tls-hardening
 
 tls-cert-untrusted:
+  check_name: TLS certificate trust
   title: The TLS certificate is not trusted
   category: HTTPS/TLS
   severity: high
@@ -56,6 +59,7 @@ tls-cert-untrusted:
   fix_package: tls-hardening
 
 tls-cert-expired:
+  check_name: TLS certificate validity
   title: The TLS certificate has expired
   category: HTTPS/TLS
   severity: high
@@ -75,6 +79,7 @@ tls-cert-expired:
   fix_package: tls-hardening
 
 tls-cert-mismatch:
+  check_name: TLS certificate hostname
   title: The TLS certificate does not match the domain
   category: HTTPS/TLS
   severity: high
@@ -94,6 +99,7 @@ tls-cert-mismatch:
   fix_package: tls-hardening
 
 tls-cert-expiring:
+  check_name: TLS certificate renewal window
   title: The TLS certificate expires soon
   category: HTTPS/TLS
   severity: medium
@@ -111,6 +117,7 @@ tls-cert-expiring:
   fix_package: tls-hardening
 
 tls-weak-version:
+  check_name: TLS protocol versions
   title: The site allows weak TLS versions
   category: HTTPS/TLS
   severity: high
@@ -131,6 +138,7 @@ tls-weak-version:
   fix_package: tls-hardening
 
 missing-hsts:
+  check_name: HSTS header
   title: Strict-Transport-Security is missing
   category: Headers
   severity: medium
@@ -151,6 +159,7 @@ missing-hsts:
   fix_package: security-headers
 
 weak-hsts:
+  check_name: HSTS max-age
   title: Strict-Transport-Security max-age is too short
   category: Headers
   severity: low
@@ -167,6 +176,7 @@ weak-hsts:
   fix_package: security-headers
 
 missing-csp:
+  check_name: Content Security Policy
   title: Content-Security-Policy is missing
   category: Headers
   severity: medium
@@ -187,6 +197,7 @@ missing-csp:
   fix_package: security-headers
 
 missing-framing-protection:
+  check_name: Framing protection
   title: The page can be framed by other sites
   category: Headers
   severity: medium
@@ -206,6 +217,7 @@ missing-framing-protection:
   fix_package: security-headers
 
 missing-x-content-type-options:
+  check_name: X-Content-Type-Options
   title: X-Content-Type-Options is missing or wrong
   category: Headers
   severity: low
@@ -225,6 +237,7 @@ missing-x-content-type-options:
   fix_package: security-headers
 
 missing-referrer-policy:
+  check_name: Referrer Policy
   title: Referrer-Policy is missing or unsafe
   category: Headers
   severity: low
@@ -247,6 +260,7 @@ missing-referrer-policy:
   fix_package: security-headers
 
 header-version-leak:
+  check_name: Software versions in headers
   title: Server headers publish software versions
   category: Leaks
   severity: low
@@ -266,6 +280,7 @@ header-version-leak:
   fix_package: server-hardening
 
 insecure-cookie-flags:
+  check_name: Cookie security flags
   title: Cookies are missing security flags
   category: Cookies
   severity: medium
@@ -285,6 +300,7 @@ insecure-cookie-flags:
   fix_package: security-headers
 
 mixed-content-static:
+  check_name: Mixed content
   title: The HTTPS page references HTTP resources
   category: Page
   severity: medium
@@ -305,6 +321,7 @@ mixed-content-static:
   fix_package: tls-hardening
 
 cms-version-exposure:
+  check_name: CMS version exposure
   title: The page reveals CMS version details
   category: CMS
   severity: low
@@ -325,6 +342,7 @@ cms-version-exposure:
   fix_package: cms-hardening
 
 missing-spf:
+  check_name: SPF record presence
   title: No SPF record for the domain
   category: Email
   severity: medium
@@ -343,6 +361,7 @@ missing-spf:
   fix_package: email-auth
 
 invalid-spf:
+  check_name: SPF record validity
   title: The SPF record is invalid
   category: Email
   severity: medium
@@ -360,6 +379,7 @@ invalid-spf:
   fix_package: email-auth
 
 missing-dmarc:
+  check_name: DMARC record presence
   title: No DMARC record for the domain
   category: Email
   severity: medium
@@ -378,6 +398,7 @@ missing-dmarc:
   fix_package: email-auth
 
 weak-dmarc:
+  check_name: DMARC enforcement
   title: DMARC policy is monitor-only
   category: Email
   severity: low
@@ -396,6 +417,7 @@ weak-dmarc:
   fix_package: email-auth
 
 missing-caa:
+  check_name: CAA records
   title: No CAA answer for the queried host
   category: DNS
   severity: low
@@ -410,12 +432,14 @@ missing-caa:
   fix_package: dns-hardening
 
 missing-dnssec:
+  check_name: DNSSEC keys
   title: No DNSKEY answer for the queried name
   category: DNS
   severity: low
   whats_wrong: >-
-    The DNSKEY query for this registrable name returned no keys. This name comes from the
-    public suffix list and may differ from the zone apex. The query records key presence only.
+    The DNSKEY query for this registrable name returned no keys. This registrable domain is
+    derived using the Public Suffix List and may differ from the DNS zone apex.
+    The query records key presence only.
   what_could_happen: Signed DNS can support authentication of DNS data.
   fix_effort: Review signing with the DNS operator. Moderate DNS change.
   citations:
@@ -426,6 +450,7 @@ missing-dnssec:
   fix_package: dns-hardening
 
 missing-permissions-policy:
+  check_name: Permissions Policy
   title: Permissions-Policy header missing
   category: Headers
   severity: low
@@ -438,6 +463,7 @@ missing-permissions-policy:
   fix_package: security-headers
 
 missing-sri:
+  check_name: Third-party Subresource Integrity
   title: Third-party resource lacks integrity metadata
   category: Page
   severity: low
@@ -452,6 +478,7 @@ missing-sri:
   fix_package: cms-hardening
 
 insecure-form-action:
+  check_name: Form action security
   title: HTTPS page declares an HTTP form action
   category: Page
   severity: medium
@@ -466,6 +493,7 @@ insecure-form-action:
   fix_package: tls-hardening
 
 outdated-cms:
+  check_name: CMS release status
   title: Homepage declares an outdated or end-of-life CMS release
   category: CMS
   severity: medium

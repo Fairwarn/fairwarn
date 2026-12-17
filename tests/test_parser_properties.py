@@ -895,11 +895,17 @@ def sri_expected(resources, base_scheme, truncated):
                 continue
             effective = f"{base_scheme}:{url}"
         if kind in ("third", "http", "scheme_rel"):
-            evidence.append(f"{tag}: {effective}")
-            if len(evidence) == MAX_PAGE_EVIDENCE_ITEMS:
-                break
+            line = f"{tag}: {effective}"
+            if line not in evidence:
+                evidence.append(line)
         elif kind in ("ip", "malformed"):
             unclassifiable = True
+    overflow = len(evidence) - MAX_PAGE_EVIDENCE_ITEMS
+    if overflow > 0:
+        noun = "resource" if overflow == 1 else "resources"
+        evidence[MAX_PAGE_EVIDENCE_ITEMS:] = [
+            f"... and {overflow} more third-party {noun} without integrity attributes"
+        ]
     return evidence, unclassifiable
 
 
@@ -983,6 +989,15 @@ def test_homepage_findings_and_coverage_match_structural_oracle(markup, truncate
         expected_findings.append(("insecure-form-action", "\n".join(form_evidence)))
     if cms_evidence and not truncated:
         expected_findings.append(("outdated-cms", cms_evidence))
+    if truncated:
+        expected_findings = [
+            (
+                key,
+                value
+                + "\nNote: Homepage body was truncated. Additional instances may appear later.",
+            )
+            for key, value in expected_findings
+        ]
     assert [(finding.id, finding.evidence) for finding in findings] == expected_findings
 
     body_status = "skipped" if truncated else "assessed"
@@ -1036,7 +1051,11 @@ def test_sri_evidence_keeps_only_the_first_capped_entries():
         f"script: https://cdn.other.net/app{n}.js" for n in range(1, MAX_PAGE_EVIDENCE_ITEMS + 1)
     ]
     assert [(finding.id, finding.evidence) for finding in findings] == [
-        ("missing-sri", "\n".join(expected))
+        (
+            "missing-sri",
+            "\n".join(expected)
+            + "\n... and 1 more third-party resource without integrity attributes",
+        )
     ]
     assert coverage["missing-sri"] == CheckAssessment(1, "assessed", None)
 

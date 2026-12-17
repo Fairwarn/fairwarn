@@ -540,3 +540,9 @@ def test_wave_one_missing_or_incompatible_coverage_blocks_new_and_fixed_claims(a
         assert entry.reason == (
             f"legacy_{absence_side}_no_coverage" if reason == "legacy" else reason
         )
+
+
+def test_truncated_body_explains_partial_assessment():
+    assert REASON_EXPLANATIONS["truncated_body"] == (
+        "The page body was truncated. No issue was confirmed in the portion scanned."
+    )

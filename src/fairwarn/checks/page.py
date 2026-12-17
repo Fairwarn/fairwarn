@@ -13,7 +13,7 @@ from fairwarn.checks import (
     make_finding,
 )
 from fairwarn.checks.cms import HTML_WHITESPACE, CmsTable, load_cms_table, match_cms
-from fairwarn.config import MAX_BODY_BYTES, MAX_PAGE_EVIDENCE_ITEMS
+from fairwarn.config import MAX_BODY_BYTES, MAX_EVIDENCE_CHARS, MAX_PAGE_EVIDENCE_ITEMS
 from fairwarn.models import (
     CheckAssessment,
     CheckMeta,
@@ -22,6 +22,7 @@ from fairwarn.models import (
     PassiveSnapshot,
     normalize_dns_name,
     registrable_domain,
+    sanitize_evidence,
 )
 
 _CMS_RE = re.compile(r"wordpress|drupal|joomla", re.IGNORECASE)
@@ -156,6 +157,16 @@ def parse_homepage(response: HttpResult) -> PageEvidence | None:
     )
 
 
+def _page_evidence(items: list[str], truncated: bool, overflow: int = 0) -> str:
+    suffix = ""
+    if overflow:
+        noun = "resource" if overflow == 1 else "resources"
+        suffix = f"\n... and {overflow} more third-party {noun} without integrity attributes"
+    if truncated:
+        suffix += "\nNote: Homepage body was truncated. Additional instances may appear later."
+    return sanitize_evidence("\n".join(items), MAX_EVIDENCE_CHARS - len(suffix)) + suffix
+
+
 def _legacy_findings(
     parsed: PageEvidence, https_page: bool, catalog: Mapping[str, CheckMeta]
 ) -> list[Finding]:
@@ -168,7 +179,11 @@ def _legacy_findings(
         ]
         if mixed:
             findings.append(
-                make_finding(catalog["mixed-content-static"], "likely", "\n".join(mixed))
+                make_finding(
+                    catalog["mixed-content-static"],
+                    "likely",
+                    _page_evidence(mixed, parsed.truncated),
+                )
             )
 
     exposed = [
@@ -178,7 +193,11 @@ def _legacy_findings(
     ]
     exposed += [f"{tag}: {url}" for tag, url, _ in parsed.refs if is_versioned_wp_asset(url)]
     if exposed:
-        findings.append(make_finding(catalog["cms-version-exposure"], "likely", "\n".join(exposed)))
+        findings.append(
+            make_finding(
+                catalog["cms-version-exposure"], "likely", _page_evidence(exposed, parsed.truncated)
+            )
+        )
     return findings
 
 
@@ -249,13 +268,16 @@ def _sri_evidence(parsed: PageEvidence, final_url: str) -> tuple[list[str], bool
     page = _http_parts(final_url)
     site = registrable_domain(page.hostname or "") if page is not None else None
     scheme = _base_scheme(final_url, parsed.base_href)
-    evidence: list[str] = []
+    unique: dict[str, None] = {}
     unclassifiable = False
     for ref in parsed.resources:
         if ref.integrity:
             continue
         url = ref.url.strip(HTML_WHITESPACE)
-        if url.startswith("//") and not parsed.truncated:
+        if url.startswith("//"):
+            if parsed.truncated:
+                unclassifiable = True
+                continue
             url = f"{scheme}:{url}"
         if not _HTTP_URL.match(url):
             continue
@@ -264,10 +286,8 @@ def _sri_evidence(parsed: PageEvidence, final_url: str) -> tuple[list[str], bool
         if site is None or other is None or parts is None:
             unclassifiable = True
         elif site != other:
-            evidence.append(_address_evidence(ref.tag, parts))
-            if len(evidence) == MAX_PAGE_EVIDENCE_ITEMS:
-                break
-    return evidence, unclassifiable
+            unique[_address_evidence(ref.tag, parts)] = None
+    return list(unique), unclassifiable
 
 
 def _form_evidence(parsed: PageEvidence) -> tuple[list[str], bool]:
@@ -341,7 +361,9 @@ def evaluate_page(
             ("insecure-form-action", _form_evidence(parsed)),
         ):
             if evidence:
-                findings.append(make_finding(catalog[check_id], "confirmed", "\n".join(evidence)))
+                items = evidence[:MAX_PAGE_EVIDENCE_ITEMS]
+                detail = _page_evidence(items, parsed.truncated, len(evidence) - len(items))
+                findings.append(make_finding(catalog[check_id], "confirmed", detail))
                 coverage[check_id] = assessed
             elif unclassifiable and body_issue is None:
                 coverage[check_id] = CheckAssessment(1, "skipped", "unclassifiable_resource")

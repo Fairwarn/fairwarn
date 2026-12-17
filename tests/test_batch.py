@@ -716,6 +716,7 @@ def test_batch_incomplete_rows_flag_collection_warnings(tmp_path):
     )
     summary = run(tmp_path, scanner, clock, entries("a.example"))
     assert summary.rows[0].status == "incomplete"
+    assert "Collection warning" in (tmp_path / "out" / "index.html").read_text()
     assert summary.exit_code == 0
 
 
@@ -1404,3 +1405,29 @@ def test_batch_summary_row_shapes_are_frozen_dataclasses():
     with pytest.raises(AttributeError):
         summary.index_written = False  # type: ignore[misc]
     assert replace(summary, exit_code=2).exit_code == 2
+
+
+@pytest.mark.parametrize(
+    ("body", "truncated", "status", "reason"),
+    [
+        ("<p>Hi</p>", False, "complete", None),
+        ("<p>Hi</p>", True, "incomplete", "Response body truncated"),
+        (
+            '<script src="https://192.0.2.1/app.js"></script>',
+            False,
+            "incomplete",
+            "Incomplete check coverage",
+        ),
+    ],
+)
+def test_batch_conditional_skips_and_partial_coverage(tmp_path, body, truncated, status, reason):
+    scan = clean_snapshot("https://a.example.com/")
+    headers = tuple(pair for pair in scan.https.headers if pair[0] != "strict-transport-security")
+    response = replace(scan.https, body_text=body, headers=headers, body_truncated=truncated)
+    scanner = FakeScanner({"a.example": replace(scan, https=response)})
+    summary = run(tmp_path, scanner, FakeClock(), entries("a.example"))
+    assert summary.rows[0].status == status
+    if reason:
+        assert reason in (tmp_path / "out" / "index.html").read_text()
+    else:
+        assert summary.rows[0].reason is None
