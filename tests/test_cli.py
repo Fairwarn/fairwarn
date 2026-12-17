@@ -414,3 +414,29 @@ def test_scan_baseline_output_collision_checked_before_collection(monkeypatch, c
     assert code == 2
     captured = capsys.readouterr()
     assert not captured.out and "would overwrite input" in captured.err
+
+
+def test_malformed_saved_report_exits_two_without_traceback(capsys, tmp_path):
+    broken = tmp_path / "bad.json"
+    broken.write_text(
+        '{"fairwarn_version": "0.1.1", "target_url": "example.com", "final_url": null,'
+        ' "scanned_at_utc": "2026-01-01T00:00:00+00:00", "passive_notice": "bad \\ud800",'
+        ' "not_checked": [], "collection_warnings": [], "findings": [], "quote": null}',
+        encoding="utf-8",
+    )
+    code = main(["diff", str(broken), str(FIXTURES / "v0.1.1-after.json"), "--format", "json"])
+    assert code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "unpaired surrogate" in captured.err
+    assert "Traceback" not in captured.err
+
+    broken.write_text(
+        '{"fairwarn_version": "0.1.1", "target_url": "example.com", "final_url": null,'
+        ' "scanned_at_utc": "0001-01-01T00:00:00+01:00", "passive_notice": "n",'
+        ' "not_checked": [], "collection_warnings": [], "findings": [], "quote": null}',
+        encoding="utf-8",
+    )
+    assert main(["diff", str(broken), str(FIXTURES / "v0.1.1-after.json"), "--format", "json"]) == 2
+    captured = capsys.readouterr()
+    assert "invalid scanned_at_utc" in captured.err and "Traceback" not in captured.err

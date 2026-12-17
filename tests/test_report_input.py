@@ -406,3 +406,87 @@ def test_output_write_error_cleanup(tmp_path):
     with pytest.raises(OSError):
         write_report(str(directory / "report.html"), "<html></html>")
     assert not list(tmp_path.iterdir())
+
+
+def test_non_string_enum_values_are_labeled_errors(tmp_path, base):
+    finding = json.loads(render_json(report_fixture()))["findings"][0]
+    finding["confidence"] = ["confirmed"]
+    base["findings"] = [finding]
+    with pytest.raises(Exception, match="invalid confidence"):
+        load_report(write_report(tmp_path, base))
+    finding["confidence"] = "confirmed"
+    finding["severity"] = {"high": True}
+    with pytest.raises(Exception, match="invalid severity"):
+        load_report(write_report(tmp_path, base))
+
+
+def test_non_string_coverage_values_are_labeled_errors(tmp_path, base):
+    base["schema_version"] = 2
+    base["check_coverage"] = {
+        "missing-hsts": {"revision": 1, "status": ["assessed"], "reason": None}
+    }
+    with pytest.raises(Exception, match="invalid status"):
+        load_report(write_report(tmp_path, base))
+    base["check_coverage"] = {
+        "missing-hsts": {"revision": 1, "status": "assessed", "reason": ["no_response"]}
+    }
+    with pytest.raises(Exception, match="invalid reason"):
+        load_report(write_report(tmp_path, base))
+
+
+def test_overflowing_timestamp_is_rejected(tmp_path, base):
+    base["scanned_at_utc"] = "0001-01-01T00:00:00+01:00"
+    with pytest.raises(Exception, match="invalid scanned_at_utc"):
+        load_report(write_report(tmp_path, base))
+
+
+def test_unpaired_surrogates_are_rejected(tmp_path, base):
+    raw = json.dumps(base).replace('"notice"', '"bad \\ud800 title"')
+    with pytest.raises(Exception, match="unpaired surrogate"):
+        load_report(write_report(tmp_path, raw))
+    raw = json.dumps(base).replace('"example.com"', '"example.com\\udfff"')
+    with pytest.raises(Exception, match="unpaired surrogate"):
+        load_report(write_report(tmp_path, raw))
+
+
+def test_explicit_null_schema_keys_are_rejected(tmp_path, base):
+    base["schema_version"] = None
+    with pytest.raises(Exception, match="schema_version must be an integer"):
+        load_report(write_report(tmp_path, base))
+    del base["schema_version"]
+    base["check_coverage"] = None
+    with pytest.raises(Exception, match="cannot declare coverage"):
+        load_report(write_report(tmp_path, base))
+
+
+def test_assessed_entry_requires_an_explicit_null_reason(tmp_path, base):
+    base["schema_version"] = 2
+    base["check_coverage"] = {"missing-hsts": {"revision": 1, "status": "assessed"}}
+    with pytest.raises(Exception, match="missing reason"):
+        load_report(write_report(tmp_path, base))
+
+
+def test_timestamp_and_decimal_strings_reject_controls(tmp_path, base):
+    base["scanned_at_utc"] = "2026\u202e-01-01T00:00:00+00:00"
+    with pytest.raises(Exception, match="control or bidi"):
+        load_report(write_report(tmp_path, base))
+    base["scanned_at_utc"] = BASE["scanned_at_utc"]
+    base["quote"] = {
+        "currency": "USD",
+        "items": [
+            {"package_id": "p", "name": "n", "summary": "s", "price": "1\t", "finding_ids": []}
+        ],
+        "subtotal": "0",
+        "has_unpriced": False,
+    }
+    with pytest.raises(Exception, match="control or bidi"):
+        load_report(write_report(tmp_path, base))
+
+
+def test_depth_counts_enclosing_containers(tmp_path, base):
+    merged = json.dumps(base)[:-1] + ', "extra_key": ' + "[" * 31 + "]" * 31 + "}"
+    loaded = load_report(write_report(tmp_path, merged))
+    assert loaded.fairwarn_version == "0.1.1"
+    deep = json.dumps(base)[:-1] + ', "extra_key": ' + "[" * 32 + "]" * 32 + "}"
+    with pytest.raises(Exception, match="nesting"):
+        load_report(write_report(tmp_path, deep))

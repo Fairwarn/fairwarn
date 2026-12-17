@@ -3,7 +3,7 @@ from urllib.parse import urlsplit
 
 from fairwarn.checks import fetch_issue, make_finding
 from fairwarn.config import CERT_EXPIRY_WARN_DAYS
-from fairwarn.models import CheckAssessment, PassiveSnapshot, sanitize_evidence
+from fairwarn.models import CheckAssessment, PassiveSnapshot, TlsInfo, sanitize_evidence
 
 # Same text the collector prefixes to TLS errors after a failed certificate verification.
 _CERT_ERROR_PREFIX = "Certificate verification failed:"
@@ -137,35 +137,39 @@ def tls_coverage(snapshot: PassiveSnapshot) -> dict[str, CheckAssessment]:
                 "tls-weak-version": missing,
             }
         )
-    elif tls.error:
-        tls_error = CheckAssessment(1, "error", "tls_error")
-        coverage.update(
-            {
-                "tls-cert-expired": tls_error,
-                "tls-cert-expiring": tls_error,
-                "tls-cert-mismatch": tls_error,
-                "tls-cert-untrusted": tls_error,
-                "tls-weak-version": tls_error,
-            }
-        )
-    else:
-        observed = (
-            CheckAssessment(1, "assessed")
-            if tls.not_after_utc is not None
-            else CheckAssessment(1, "skipped", "missing_observation")
-        )
-        coverage["tls-cert-expired"] = observed
-        coverage["tls-cert-expiring"] = observed
-        coverage["tls-cert-mismatch"] = (
-            CheckAssessment(1, "assessed")
-            if tls.hostname_matches is True
-            else CheckAssessment(1, "skipped", "missing_observation")
-        )
-        verified = (
-            CheckAssessment(1, "assessed")
-            if tls.protocol is not None
-            else CheckAssessment(1, "skipped", "missing_observation")
-        )
-        coverage["tls-cert-untrusted"] = verified
-        coverage["tls-weak-version"] = verified
+        return coverage
+    # Expiry and hostname observations stand on their own even when certificate
+    # verification failed; a fallback inspection can still populate them.
+    expiry = _expiry_assessment(tls)
+    coverage["tls-cert-expired"] = expiry
+    coverage["tls-cert-expiring"] = expiry
+    coverage["tls-cert-mismatch"] = _hostname_assessment(tls)
+    # Trust and protocol absence claims need an error-free verified observation.
+    verified = _verified_assessment(tls)
+    coverage["tls-cert-untrusted"] = verified
+    coverage["tls-weak-version"] = verified
     return coverage
+
+
+def _expiry_assessment(tls: TlsInfo) -> CheckAssessment:
+    if tls.not_after_utc is not None:
+        return CheckAssessment(1, "assessed")
+    if tls.error:
+        return CheckAssessment(1, "error", "tls_error")
+    return CheckAssessment(1, "skipped", "missing_observation")
+
+
+def _hostname_assessment(tls: TlsInfo) -> CheckAssessment:
+    if tls.hostname_matches is True:
+        return CheckAssessment(1, "assessed")
+    if tls.error:
+        return CheckAssessment(1, "error", "tls_error")
+    return CheckAssessment(1, "skipped", "missing_observation")
+
+
+def _verified_assessment(tls: TlsInfo) -> CheckAssessment:
+    if tls.error:
+        return CheckAssessment(1, "error", "tls_error")
+    if tls.protocol is None:
+        return CheckAssessment(1, "skipped", "missing_observation")
+    return CheckAssessment(1, "assessed")

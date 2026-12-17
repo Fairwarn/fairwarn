@@ -1069,8 +1069,24 @@ def test_dns_errors_mark_only_the_matching_checks():
         assert run.check_coverage[check_id].status == "assessed"
 
 
-def test_tls_error_marks_all_tls_checks():
+def test_tls_error_reserves_tls_error_for_trust_and_protocol_claims():
+    # A verification failure does not discard usable expiry and hostname data.
     run = evaluate_checks(snapshot(tls=good_tls(error="[Errno 113] No route to host")))
+    assert run.check_coverage["tls-cert-expired"].status == "assessed"
+    assert run.check_coverage["tls-cert-expiring"].status == "assessed"
+    assert run.check_coverage["tls-cert-mismatch"].status == "assessed"
+    for check_id in ("tls-cert-untrusted", "tls-weak-version"):
+        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "tls_error")
+
+
+def test_tls_error_marks_absent_observations_as_tls_error():
+    failed = good_tls(
+        error="[Errno 113] No route to host",
+        not_after_utc=None,
+        hostname_matches=None,
+        protocol=None,
+    )
+    run = evaluate_checks(snapshot(tls=failed))
     for check_id in (
         "tls-cert-expired",
         "tls-cert-expiring",
@@ -1099,3 +1115,63 @@ def test_coverage_wraps_unexpected_evaluator_failures(monkeypatch):
     monkeypatch.setattr(registry, "_CHECKS", patched)
     with pytest.raises(CheckEvaluationError, match="check evaluation failed"):
         evaluate_checks(snapshot())
+
+
+def test_blocked_fallback_outranks_generic_https_failure():
+    blocked = replace(HTTP_FALLBACK, status_code=403, headers=(), set_cookies=(), body_text="")
+    run = evaluate_checks(snapshot(https=BROKEN_HTTPS, http_probe=blocked, tls=None))
+    for check_id in (
+        *headers.HSTS_CHECK_IDS,
+        *headers.HEADER_CHECK_IDS,
+        *leaks.LEAK_CHECK_IDS,
+        *page.PAGE_CHECK_IDS,
+    ):
+        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "homepage_blocked")
+
+
+def test_redirect_limited_fallback_outranks_generic_https_failure():
+    limited = probe(
+        final_url=None,
+        status_code=302,
+        error="Redirect limit reached",
+        hops=(HttpHop(f"http://{HOST}/", 302, f"http://{HOST}/next"),),
+    )
+    run = evaluate_checks(snapshot(https=BROKEN_HTTPS, http_probe=limited, tls=None))
+    for check_id in (
+        *headers.HSTS_CHECK_IDS,
+        *headers.HEADER_CHECK_IDS,
+        *leaks.LEAK_CHECK_IDS,
+        *page.PAGE_CHECK_IDS,
+    ):
+        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "redirect_limit")
+
+
+def test_https_block_still_outranks_the_fallback():
+    blocked_https = https(status_code=429, headers=(), set_cookies=(), body_text="", hops=())
+    blocked_probe = replace(
+        HTTP_FALLBACK, status_code=503, headers=(), set_cookies=(), body_text=""
+    )
+    run = evaluate_checks(snapshot(https=blocked_https, http_probe=blocked_probe, tls=None))
+    for check_id in (*headers.HSTS_CHECK_IDS, *headers.HEADER_CHECK_IDS):
+        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "homepage_blocked")
+
+
+def test_page_parse_failure_records_parse_error_without_failing_the_scan(monkeypatch):
+    class ExplodingParser:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def feed(self, text):
+            raise ValueError("malformed markup")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(page, "_PageParser", ExplodingParser)
+    run = evaluate_checks(snapshot())
+    emitted = [finding.id for finding in run.findings]
+    assert "mixed-content-static" not in emitted
+    assert "cms-version-exposure" not in emitted
+    for check_id in page.PAGE_CHECK_IDS:
+        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "parse_error")
+    assert run.check_coverage["missing-csp"].status == "assessed"

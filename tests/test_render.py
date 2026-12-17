@@ -188,3 +188,21 @@ def test_json_schema_two_fields_and_null_reasons():
     assert entries["weak-hsts"]["reason"] is None
     assert entries["missing-hsts"]["reason"] == "legacy_after_no_coverage"
     assert [entry["id"] for entry in block["entries"]] == ["missing-hsts", "weak-hsts"]
+
+
+def test_html_remaining_mismatch_note_says_ids_match():
+    from fairwarn.models import Comparison, ComparisonEntry
+
+    comparison = Comparison(
+        datetime(2026, 1, 1, tzinfo=UTC),
+        "0.1.1",
+        1,
+        (
+            ComparisonEntry(
+                "missing-csp", "remaining", "both", "CSP missing", "medium", "revision_mismatch"
+            ),
+        ),
+    )
+    html = render_html(replace(report(), comparison=comparison))
+    assert "shown as Remaining" in html
+    assert "Could not verify" not in html.split("What changed", 1)[1].split("</section>", 1)[0]

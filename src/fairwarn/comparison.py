@@ -65,6 +65,30 @@ REASON_EXPLANATIONS: Mapping[str, str] = {
     ),
 }
 
+# Notes for findings present on both sides: the entry stays Remaining because the
+# finding IDs match, while predicate continuity stays uncertain.
+REMAINING_NOTES: Mapping[str, str] = {
+    "inactive_check": (
+        "This ID appears in both scans, so it is shown as Remaining, but the check is "
+        "retired or unknown in the current Fairwarn version and the predicate may not "
+        "be the same one."
+    ),
+    "revision_mismatch": (
+        "This ID appears in both scans, so it is shown as Remaining, but the check's "
+        "rules changed between the saved scan and this version and the predicate may "
+        "not be the same one."
+    ),
+}
+
+
+def comparison_note(entry: ComparisonEntry) -> str | None:
+    """The explanation for an entry's uncertainty, aware of its comparison state."""
+    if entry.reason is None:
+        return None
+    if entry.state == "remaining":
+        return REMAINING_NOTES.get(entry.reason) or REASON_EXPLANATIONS.get(entry.reason)
+    return REASON_EXPLANATIONS.get(entry.reason)
+
 
 @dataclass(frozen=True)
 class TargetKey:
@@ -115,6 +139,8 @@ def landing_key(url: str | None) -> TargetKey | None:
         raise ReportInputError("invalid final_url")
     if "@" in parts.netloc or parts.netloc.endswith(":") or "\\" in parts.netloc:
         raise ReportInputError("invalid final_url")
+    if port == 0:
+        raise ReportInputError("invalid final_url")
     try:
         ip_address(host)
     except ValueError:
@@ -129,13 +155,19 @@ def landing_key(url: str | None) -> TargetKey | None:
             host = _public_ip(host)
         except SsrfBlockedError:
             raise ReportInputError("invalid final_url") from None
-    port_key = None if port in (80, 443) else port
+    # Fold only the scheme's own default, so https://host:80/ and http://host:443/
+    # stay distinct from their default-port spellings.
+    port_key = None if port == (443 if parts.scheme == "https" else 80) else port
     return TargetKey(host, port_key, _request_path_query(url))
 
 
+def _is_schema_two(report: ScanReport) -> bool:
+    return report.schema_version == 2
+
+
 def _presence_revision(report: ScanReport, check_id: str) -> int | None:
-    if report.check_coverage is not None:
-        entry = report.check_coverage.get(check_id)
+    if _is_schema_two(report):
+        entry = (report.check_coverage or {}).get(check_id)
         return None if entry is None else entry.revision
     return LEGACY_V01_REVISIONS.get(check_id)
 
@@ -151,10 +183,12 @@ def _absence_reason(
     if check_id not in active_revisions:
         return "inactive_check"
     active_revision = active_revisions[check_id]
-    presence_revision = _presence_revision(presence, check_id)
-    if presence_revision is not None and presence_revision != active_revision:
+    # An unknown presence revision (an active ID missing from the frozen legacy
+    # map, or a schema-2 report without its own entry) cannot support a claim.
+    if _presence_revision(presence, check_id) != active_revision:
         return "revision_mismatch"
-    coverage = absence.check_coverage
+    # Only an explicit schema-2 report can establish absence from coverage.
+    coverage = absence.check_coverage if _is_schema_two(absence) else None
     if coverage is None:
         if absence_side == "after":
             return "legacy_after_no_coverage"

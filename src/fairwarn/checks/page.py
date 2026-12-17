@@ -39,13 +39,25 @@ class _PageParser(HTMLParser):
             self.refs.append((tag, attributes["src"]))
 
 
+def parse_homepage(response) -> _PageParser | None:
+    """Parse the homepage body once; None marks a parse failure."""
+    parser = _PageParser()
+    try:
+        parser.feed(response.body_text)
+        parser.close()
+    except Exception:
+        return None
+    return parser
+
+
 def check_page(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
     response = snapshot.homepage_response
     if response is None or not response.body_text:
         return []
-    parser = _PageParser()
-    parser.feed(response.body_text)
-    parser.close()
+    parser = parse_homepage(response)
+    if parser is None:
+        # The coverage result records error/parse_error for the failed parse.
+        return []
 
     findings = []
     if urlsplit(response.final_url or "").scheme == "https":
@@ -106,13 +118,8 @@ def page_coverage(snapshot: PassiveSnapshot) -> dict[str, CheckAssessment]:
         problem = CheckAssessment(1, "skipped", "empty_body")
     elif response.body_truncated:
         problem = CheckAssessment(1, "skipped", "truncated_body")
-    else:
-        parser = _PageParser()
-        try:
-            parser.feed(response.body_text)
-            parser.close()
-        except Exception:
-            problem = CheckAssessment(1, "error", "parse_error")
+    elif parse_homepage(response) is None:
+        problem = CheckAssessment(1, "error", "parse_error")
     if problem is not None:
         return {
             check_id: entry if entry.status == "skipped" else problem

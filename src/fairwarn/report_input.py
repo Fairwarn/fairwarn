@@ -59,15 +59,14 @@ def _parse_constant(name: str) -> object:
     raise _ForbiddenConstant(name)
 
 
-def _check_depth(value: object, level: int = 0) -> None:
-    if level > MAX_REPORT_DEPTH:
-        raise ValueError("nesting too deep")
-    if isinstance(value, dict):
-        for item in value.values():
-            _check_depth(item, level + 1)
-    elif isinstance(value, list):
-        for item in value:
-            _check_depth(item, level + 1)
+def _check_depth(value: object, depth: int = 0) -> None:
+    if isinstance(value, (dict, list)):
+        depth += 1
+        if depth > MAX_REPORT_DEPTH:
+            raise ValueError("nesting too deep")
+        children = value.values() if isinstance(value, dict) else value
+        for item in children:
+            _check_depth(item, depth)
 
 
 def load_report(path: Path) -> ScanReport:
@@ -126,9 +125,15 @@ def _field(data: dict, key: str, label: str) -> object:
     return data[key]
 
 
+def _has_surrogate(value: str) -> bool:
+    return any(0xD800 <= ord(char) <= 0xDFFF for char in value)
+
+
 def _prose(value: object, field: str, label: str) -> str:
     if not isinstance(value, str):
         raise ReportInputError(f"{label}: {field} must be a string")
+    if _has_surrogate(value):
+        raise ReportInputError(f"{label}: {field} contains an unpaired surrogate")
     return value.replace("\r\n", "\n").translate(_PROSE_STRIP)
 
 
@@ -137,6 +142,8 @@ def _scalar(value: object, field: str, label: str) -> str:
         raise ReportInputError(f"{label}: {field} must be a string")
     if any(ord(char) in _SCALAR_FORBIDDEN for char in value):
         raise ReportInputError(f"{label}: {field} contains control or bidi characters")
+    if _has_surrogate(value):
+        raise ReportInputError(f"{label}: {field} contains an unpaired surrogate")
     return value
 
 
@@ -147,20 +154,21 @@ def _prose_list(value: object, field: str, label: str) -> tuple[str, ...]:
 
 
 def _timestamp(value: object, field: str, label: str) -> datetime:
-    if not isinstance(value, str):
-        raise ReportInputError(f"{label}: {field} must be a string")
+    value = _scalar(value, field, label)
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError:
         raise ReportInputError(f"{label}: invalid {field}") from None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ReportInputError(f"{label}: {field} needs a UTC offset")
-    return parsed.astimezone(UTC)
+    try:
+        return parsed.astimezone(UTC)
+    except OverflowError:
+        raise ReportInputError(f"{label}: invalid {field}") from None
 
 
 def _decimal(value: object, field: str, label: str) -> Decimal:
-    if isinstance(value, bool) or not isinstance(value, str):
-        raise ReportInputError(f"{label}: {field} must be a decimal string")
+    value = _scalar(value, field, label)
     try:
         number = Decimal(value)
     except InvalidOperation:
@@ -177,10 +185,10 @@ def _finding(raw: object, label: str) -> Finding:
     if not _ID_PATTERN.fullmatch(finding_id):
         raise ReportInputError(f"{label}: invalid finding id")
     severity = _field(raw, "severity", label)
-    if severity not in get_args(Severity):
+    if not isinstance(severity, str) or severity not in get_args(Severity):
         raise ReportInputError(f"{label}: invalid severity")
     confidence = _field(raw, "confidence", label)
-    if confidence not in _CONFIDENCES:
+    if not isinstance(confidence, str) or confidence not in _CONFIDENCES:
         raise ReportInputError(f"{label}: invalid confidence")
     citations_raw = _field(raw, "citations", label)
     if not isinstance(citations_raw, list):
@@ -269,14 +277,14 @@ def _coverage(raw: object, label: str) -> dict[str, CheckAssessment]:
         entry_label = f"{label}: check_coverage[{check_id}]"
         if not isinstance(entry, dict):
             raise ReportInputError(f"{entry_label} must be a JSON object")
-        revision = entry.get("revision")
+        revision = _field(entry, "revision", entry_label)
         if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
             raise ReportInputError(f"{entry_label}: revision must be a positive integer")
-        status = entry.get("status")
-        if status not in ASSESSMENT_STATUSES:
+        status = _field(entry, "status", entry_label)
+        if not isinstance(status, str) or status not in ASSESSMENT_STATUSES:
             raise ReportInputError(f"{entry_label}: invalid status")
-        reason = entry.get("reason")
-        if reason is not None and reason not in COVERAGE_REASONS:
+        reason = _field(entry, "reason", entry_label)
+        if reason is not None and (not isinstance(reason, str) or reason not in COVERAGE_REASONS):
             raise ReportInputError(f"{entry_label}: invalid reason")
         if status == "assessed" and reason is not None:
             raise ReportInputError(f"{entry_label}: an assessed entry must have a null reason")
@@ -303,23 +311,24 @@ def _validate(data: dict, label: str) -> ScanReport:
         except ReportInputError:
             raise ReportInputError(f"{label}: invalid final_url") from None
 
-    schema = data.get("schema_version")
-    if schema is not None and (isinstance(schema, bool) or not isinstance(schema, int)):
-        raise ReportInputError(f"{label}: schema_version must be an integer")
-    if schema is not None and schema != 2:
-        raise ReportInputError(f"{label}: unsupported schema_version")
-    coverage = None
-    if schema is None:
+    schema_two = "schema_version" in data
+    if schema_two:
+        schema = data["schema_version"]
+        if isinstance(schema, bool) or not isinstance(schema, int):
+            raise ReportInputError(f"{label}: schema_version must be an integer")
+        if schema != 2:
+            raise ReportInputError(f"{label}: unsupported schema_version")
+        coverage = _coverage(_field(data, "check_coverage", label), label)
+    else:
         if not re.fullmatch(r"0\.1(?:\.\d+)?", version):
             raise ReportInputError(
                 f"{label}: unsupported fairwarn_version for a report without schema_version"
             )
-        if data.get("check_coverage") is not None:
+        if "check_coverage" in data:
             raise ReportInputError(
                 f"{label}: a report without schema_version cannot declare coverage"
             )
-    else:
-        coverage = _coverage(_field(data, "check_coverage", label), label)
+        coverage = None
 
     findings_raw = _field(data, "findings", label)
     if not isinstance(findings_raw, list):
@@ -351,6 +360,6 @@ def _validate(data: dict, label: str) -> ScanReport:
         _prose_list(_field(data, "collection_warnings", label), "collection_warnings", label),
         tuple(findings),
         None if quote_raw is None else _quote(quote_raw, f"{label}: quote"),
-        None if schema is None else 2,
+        2 if schema_two else None,
         coverage,
     )

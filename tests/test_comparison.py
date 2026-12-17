@@ -15,19 +15,23 @@ from fairwarn.checks.registry import (
     load_catalog,
 )
 from fairwarn.comparison import (
+    REASON_EXPLANATIONS,
     STATE_LABELS,
     compare_reports,
+    comparison_note,
     landing_key,
     requested_key,
     requested_target_key,
 )
 from fairwarn.models import (
     CheckAssessment,
+    ComparisonEntry,
     DnsRecords,
     Finding,
     HttpResult,
     PassiveSnapshot,
     ScanReport,
+    TlsInfo,
 )
 from fairwarn.render.json_report import render_json
 from fairwarn.report_input import load_report
@@ -413,3 +417,96 @@ def test_legacy_diff_json_keeps_the_legacy_shape_with_a_comparison_block():
     ]
     assert block["entries"][1]["reason"] == "legacy_after_no_coverage"
     assert block["entries"][0]["reason"] is None
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_port"),
+    [
+        ("https://example.com/", None),
+        ("https://example.com:443/", None),
+        ("https://example.com:80/", 80),
+        ("http://example.com:80/", None),
+        ("http://example.com:443/", 443),
+        ("https://example.com:8443/", 8443),
+    ],
+)
+def test_landing_ports_fold_only_the_schemes_own_default(url, expected_port):
+    assert landing_key(url).port_key == expected_port
+
+
+def test_landing_port_zero_is_rejected():
+    with pytest.raises(Exception, match="final_url"):
+        landing_key("https://example.com:0/")
+
+
+def test_cross_scheme_port_spellings_are_not_comparable():
+    before = make_report(final="https://example.com/")
+    after = make_report(final="https://example.com:80/")
+    with pytest.raises(Exception, match="final URL"):
+        compare_reports(before, after, ACTIVE_REVISIONS)
+    http = make_report(final="http://example.com/")
+    https = make_report(final="http://example.com:443/")
+    with pytest.raises(Exception, match="final URL"):
+        compare_reports(http, https, ACTIVE_REVISIONS)
+
+
+def test_coverage_without_schema_marker_cannot_establish_absence():
+    before = make_report(findings=(finding("missing-hsts"),))
+    after = replace(
+        make_report(), check_coverage={"missing-hsts": CheckAssessment(1, "assessed", None)}
+    )
+    entry = entry_by_id(compare_reports(before, after, ACTIVE_REVISIONS), "missing-hsts")
+    assert (entry.state, entry.reason) == ("could_not_verify", "legacy_after_no_coverage")
+
+
+def test_future_active_id_with_legacy_presence_is_revision_mismatch():
+    before = make_report(findings=(finding("future-check"),))
+    after = make_report()
+    comparison = compare_reports(before, after, {"missing-csp": 1, "future-check": 1})
+    entry = entry_by_id(comparison, "future-check")
+    assert (entry.state, entry.reason) == ("could_not_verify", "revision_mismatch")
+
+
+def test_comparison_note_is_state_aware():
+    remaining = ComparisonEntry(
+        "missing-csp", "remaining", "both", "T", "medium", "revision_mismatch"
+    )
+    note = comparison_note(remaining)
+    assert note is not None and "shown as Remaining" in note
+    unverifiable = ComparisonEntry(
+        "missing-hsts", "could_not_verify", "before", "T", "medium", "revision_mismatch"
+    )
+    assert comparison_note(unverifiable) == REASON_EXPLANATIONS["revision_mismatch"]
+    clean = ComparisonEntry("missing-csp", "remaining", "both", "T", "medium", None)
+    assert comparison_note(clean) is None
+
+
+def test_untrusted_certificate_does_not_block_an_expiry_fix():
+    tls = TlsInfo(
+        protocol="TLSv1.3",
+        not_after_utc=datetime(2027, 6, 1, tzinfo=UTC),
+        subject_cn="example.com",
+        san_dns=("example.com",),
+        hostname_matches=True,
+        error="Certificate verification failed: self-signed certificate",
+        verify_code=18,
+        verify_reason="self-signed certificate",
+    )
+    evaluated = evaluate_checks(replace(build_after_snapshot(), tls=tls))
+    after = ScanReport(
+        "0.2.0",
+        "http://example.com:80",
+        "https://example.com/",
+        datetime(2026, 1, 2, tzinfo=UTC),
+        "notice",
+        (),
+        (),
+        evaluated.findings,
+        None,
+        2,
+        evaluated.check_coverage,
+    )
+    assert evaluated.check_coverage["tls-cert-expiring"].status == "assessed"
+    before = make_report(findings=(finding("tls-cert-expiring"),))
+    comparison = compare_reports(before, after, ACTIVE_REVISIONS)
+    assert entry_by_id(comparison, "tls-cert-expiring").state == "fixed"
