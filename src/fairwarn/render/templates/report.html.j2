@@ -245,10 +245,30 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
 .state-new { color: light-dark(#A12F32, #F1A2A3); }
 .state-could_not_verify { color: var(--ink-muted); }
 .agency-footer { border-top: 1px solid var(--border); padding-block: 16px; color: var(--ink-muted); font-size: 0.875rem; }
+{% if print_layout %}
+@page {
+  margin: 16mm;
+  @bottom-right { content: counter(page) " / " counter(pages); color: #555B64; }
+}
+:root { font: 10pt/1.45 sans-serif; }
+.masthead { position: static; }
+.topbar { min-height: 0; padding: 0 0 10pt; }
+.brand-logo { width: 32pt; height: 32pt; }
+.findings, .narrative { display: block; }
+.card + .card, main > section + section { margin-top: 14pt; }
+.card, td, .agency-footer { overflow-wrap: anywhere; }
+.comparison-frame, .quote-frame { overflow: visible; }
+table { table-layout: fixed; }
+thead { display: table-header-group; }
+tfoot { display: table-row-group; }
+.state-fixed { color: #1B7A3D; }
+.state-remaining { color: #875004; }
+.state-new { color: #A12F32; }
+{% endif %}
 </style>
 </head>
 <body>
-<input type="checkbox" id="fw-theme" class="fw-theme-input" aria-label="Toggle color theme">
+{% if not print_layout %}<input type="checkbox" id="fw-theme" class="fw-theme-input" aria-label="Toggle color theme">{% endif %}
 <header class="masthead">
   <div class="wrap topbar">
     <div class="brand">
@@ -271,7 +291,7 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
       {% if brand and brand.contact_url %}
       <a class="agency-cta" href="{{ brand.contact_url }}" rel="noopener noreferrer">{{ brand.cta_label }}</a>
       {% endif %}
-      <label for="fw-theme" class="theme-toggle"><span class="theme-light">Light</span><span class="theme-dark">Dark</span></label>
+      {% if not print_layout %}<label for="fw-theme" class="theme-toggle"><span class="theme-light">Light</span><span class="theme-dark">Dark</span></label>{% endif %}
     </div>
   </div>
 </header>

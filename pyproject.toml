@@ -33,6 +33,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+pdf = ["weasyprint==70.0"]
 dev = [
     "pytest==9.2.0",
     "ruff==0.17.7",
