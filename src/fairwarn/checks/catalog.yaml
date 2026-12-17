@@ -394,3 +394,89 @@ weak-dmarc:
     - label: RFC 7489
       url: https://www.rfc-editor.org/rfc/rfc7489
   fix_package: email-auth
+
+missing-caa:
+  title: No CAA answer for the queried host
+  category: DNS
+  severity: low
+  whats_wrong: >-
+    The CAA query for this host returned no CAA answer. Parent or alias names can affect
+    issuance policy.
+  what_could_happen: Review the applicable issuance policy with the DNS owner.
+  fix_effort: Small DNS review.
+  citations:
+    - label: RFC 8659 §3
+      url: https://www.rfc-editor.org/rfc/rfc8659.html#section-3
+  fix_package: tls-hardening
+
+missing-dnssec:
+  title: No DNSKEY answer for the queried name
+  category: DNS
+  severity: low
+  whats_wrong: >-
+    The DNSKEY query for this registrable name returned no keys. This name comes from the
+    public suffix list and may differ from the zone apex. The query records key presence only.
+  what_could_happen: Signed DNS can support authentication of DNS data.
+  fix_effort: Review signing with the DNS operator. Moderate DNS change.
+  citations:
+    - label: RFC 4034 §2
+      url: https://www.rfc-editor.org/rfc/rfc4034.html#section-2
+    - label: RFC 3225 §3
+      url: https://www.rfc-editor.org/rfc/rfc3225.html#section-3
+  fix_package: dns-hardening
+
+missing-permissions-policy:
+  title: Permissions-Policy header missing
+  category: Headers
+  severity: low
+  whats_wrong: The homepage response had no nonblank Permissions-Policy value.
+  what_could_happen: Browser defaults govern feature access.
+  fix_effort: Set a policy for the features the site uses. Small header change.
+  citations:
+    - label: MDN Permissions-Policy header
+      url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Permissions-Policy
+  fix_package: security-headers
+
+missing-sri:
+  title: Third-party resource lacks integrity metadata
+  category: Page
+  severity: low
+  whats_wrong: >-
+    The HTTPS homepage declares a third-party script or stylesheet without a nonblank
+    integrity value.
+  what_could_happen: A changed upstream resource can run or load without an integrity check.
+  fix_effort: Review supported dependencies and add integrity metadata where practical. Moderate markup change.
+  citations:
+    - label: W3C Subresource Integrity
+      url: https://www.w3.org/TR/sri/
+  fix_package: cms-hardening
+
+insecure-form-action:
+  title: HTTPS page declares an HTTP form action
+  category: Page
+  severity: medium
+  whats_wrong: A form on the HTTPS homepage declares an explicit HTTP action.
+  what_could_happen: A submission to that address could expose submitted data.
+  fix_effort: Change the action to HTTPS and verify the form in a browser. Small markup change.
+  citations:
+    - label: HTML Standard form action
+      url: https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#attr-fs-action
+    - label: CWE-319
+      url: https://cwe.mitre.org/data/definitions/319.html
+  fix_package: tls-hardening
+
+outdated-cms:
+  title: Homepage declares an outdated or end-of-life CMS release
+  category: CMS
+  severity: medium
+  whats_wrong: A generator tag declares a version the dated table marks outdated or end of life.
+  what_could_happen: Older releases can miss fixes.
+  fix_effort: Confirm the installed version and plan an upgrade. Moderate CMS change.
+  citations:
+    - label: WordPress release archive
+      url: https://wordpress.org/download/releases/
+    - label: Drupal 7 end of life
+      url: https://www.drupal.org/psa-2025-01-06
+    - label: Joomla CMS versions
+      url: https://docs.joomla.org/Joomla%21_CMS_versions/en
+  fix_package: cms-hardening

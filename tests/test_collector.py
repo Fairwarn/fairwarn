@@ -194,7 +194,11 @@ def test_dns_queries_and_error_keys(monkeypatch, apex):
             return [SimpleNamespace(to_text=lambda: PUBLIC_IP)]
         raise dns.resolver.NoAnswer
 
-    monkeypatch.setattr(dns.resolver, "Resolver", lambda: SimpleNamespace(resolve=resolve))
+    monkeypatch.setattr(
+        dns.resolver,
+        "Resolver",
+        lambda: SimpleNamespace(resolve=resolve, use_edns=lambda **kwargs: None),
+    )
     records = dns_client.query_dns(HOST, apex)
     expected = [(HOST, kind) for kind in ("A", "AAAA", "MX", "TXT", "CAA")]
     errors = [("txt", "timeout")]
@@ -203,6 +207,7 @@ def test_dns_queries_and_error_keys(monkeypatch, apex):
             expected.append((apex, "TXT"))
         expected.append((f"_dmarc.{apex}", "TXT"))
         errors += [("apex_txt", "timeout"), ("dmarc_txt", "SERVFAIL")]
+    expected.append((f"{APEX}.", "DNSKEY"))
     assert calls == expected
     assert records.a == (PUBLIC_IP,)
     assert records.mx == ()
@@ -211,11 +216,17 @@ def test_dns_queries_and_error_keys(monkeypatch, apex):
 
 def test_dns_joins_txt_fragments_and_reuses_apex(monkeypatch):
     def resolve(name, kind, **kwargs):
+        if kind == "DNSKEY":
+            raise dns.resolver.NoAnswer
         if kind == "TXT":
             return [SimpleNamespace(strings=(b"v=spf1", b" -all"))]
         return []
 
-    monkeypatch.setattr(dns.resolver, "Resolver", lambda: SimpleNamespace(resolve=resolve))
+    monkeypatch.setattr(
+        dns.resolver,
+        "Resolver",
+        lambda: SimpleNamespace(resolve=resolve, use_edns=lambda **kwargs: None),
+    )
     records = dns_client.query_dns(HOST, HOST)
     assert records.apex_txt == records.txt == ("v=spf1 -all",)
 
@@ -438,13 +449,19 @@ def test_snapshot_queries_email_records_at_apex(monkeypatch, host, apex):
     calls = []
 
     def resolve(name, kind, **kwargs):
+        if kind == "DNSKEY":
+            raise dns.resolver.NoAnswer
         calls.append((name, kind))
         return []
 
     def fetch(url, **kwargs):
         return HttpResult(url, url, 200, (), (), "", False, (HttpHop(url, 200, None),), None)
 
-    monkeypatch.setattr(dns.resolver, "Resolver", lambda: SimpleNamespace(resolve=resolve))
+    monkeypatch.setattr(
+        dns.resolver,
+        "Resolver",
+        lambda: SimpleNamespace(resolve=resolve, use_edns=lambda **kwargs: None),
+    )
     result = collector.collect_snapshot(
         host,
         http_fetcher=fetch,
@@ -483,3 +500,161 @@ def test_duplicate_certificate_verification_warning_is_cleaned(monkeypatch):
         ),
     )
     assert result.collection_warnings == (f"TLS: Certificate verification failed: {reason}",)
+
+
+def synthetic_dns_answer(name, kind, owner=None, *, authenticated=False):
+    response = dns.message.make_response(dns.message.make_query(name, kind))
+    if authenticated:
+        response.flags |= dns.flags.AD
+    if owner:
+        absolute = dns.name.from_text(name).to_text()
+        if owner != absolute:
+            response.answer.append(dns.rrset.from_text(absolute, 60, "IN", "CNAME", owner))
+        rdata = '0 issue "example.com"' if kind == "CAA" else "257 3 8 AQID"
+        response.answer.append(dns.rrset.from_text(owner, 60, "IN", kind, rdata))
+    response = dns.message.from_wire(response.to_wire())
+    question = response.question[0]
+    return dns.resolver.Answer(question.name, question.rdtype, question.rdclass, response)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "state", "reason"),
+    [
+        ("exact-owner", "answer", None),
+        ("ad-nodata", "nodata", None),
+        ("alias", "alias", "missing_observation"),
+        ("nxdomain", "nxdomain", "missing_observation"),
+        ("servfail", "error", "dns_error"),
+        ("timeout", "error", "dns_error"),
+    ],
+)
+def test_dnskey_query_state_uses_rrset_owner_and_ignores_ad(outcome, state, reason):
+    from test_checks import snapshot
+
+    from fairwarn.checks.registry import evaluate_checks
+
+    def resolve(name, kind, **kwargs):
+        if kind != "DNSKEY":
+            raise dns.resolver.NoAnswer
+        assert name == "example.co.uk."
+        if outcome == "servfail":
+            raise dns.resolver.NoNameservers("SERVFAIL")
+        if outcome == "timeout":
+            raise dns.exception.Timeout
+        if outcome == "nxdomain":
+            raise dns.resolver.NXDOMAIN
+        owners = {"exact-owner": name, "alias": "elsewhere.net."}
+        return synthetic_dns_answer(
+            name, kind, owners.get(outcome), authenticated=outcome == "ad-nodata"
+        )
+
+    records = dns_client.query_dns(
+        HOST,
+        APEX,
+        resolver_factory=lambda: SimpleNamespace(resolve=resolve, use_edns=lambda **kw: None),
+    )
+    assert records.dnskey_state == state
+    assert bool(records.dnskey) is (outcome == "exact-owner")
+    assert dict(records.errors).get("dnskey") == {"servfail": "SERVFAIL", "timeout": "timeout"}.get(
+        outcome
+    )
+    run = evaluate_checks(snapshot(host=HOST, dns=records))
+    assert run.check_coverage["missing-dnssec"].reason == reason
+    emitted = [f.evidence for f in run.findings if f.id == "missing-dnssec"]
+    assert emitted == (
+        ["DNSKEY query for example.co.uk returned no DNSKEY answer."] if state == "nodata" else []
+    )
+
+
+def test_caa_accepts_answer_through_cname_at_original_query_name(monkeypatch):
+    def resolve(name, kind, **kwargs):
+        if kind != "CAA":
+            raise dns.resolver.NoAnswer
+        assert name == HOST
+        return synthetic_dns_answer(name, kind, "elsewhere.net.")
+
+    monkeypatch.setattr(
+        dns.resolver,
+        "Resolver",
+        lambda: SimpleNamespace(resolve=resolve, use_edns=lambda **kw: None),
+    )
+    records = dns_client.query_dns(HOST, APEX)
+    assert records.caa == ('0 issue "example.com"',)
+    assert records.caa_state == "answer"
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected_state", "expected_error"),
+    [
+        (dns.resolver.NoAnswer, "nodata", None),
+        (dns.resolver.NXDOMAIN, "nxdomain", None),
+        (dns.exception.Timeout, "error", "timeout"),
+        (dns.resolver.NoNameservers("SERVFAIL"), "error", "SERVFAIL"),
+    ],
+)
+def test_caa_collector_distinguishes_absence_from_lookup_failure(
+    answer, expected_state, expected_error
+):
+    def resolve(name, kind, **kwargs):
+        if kind == "CAA":
+            raise answer
+        raise dns.resolver.NoAnswer
+
+    records = dns_client.query_dns(
+        HOST,
+        APEX,
+        resolver_factory=lambda: SimpleNamespace(resolve=resolve, use_edns=lambda **kw: None),
+    )
+    assert records.caa_state == expected_state
+    assert dict(records.errors).get("caa") == expected_error
+
+
+@pytest.mark.parametrize("host", ["foo.unknownsuffix", "192.0.2.1", "co.uk"])
+def test_dnskey_skips_hosts_without_registrable_names(host):
+    from test_checks import snapshot
+
+    from fairwarn.checks.registry import evaluate_checks
+
+    def resolve(name, kind, **kwargs):
+        assert kind != "DNSKEY"
+        raise dns.resolver.NoAnswer
+
+    records = dns_client.query_dns(
+        host, None, resolver_factory=lambda: SimpleNamespace(resolve=resolve)
+    )
+    assert records.dnskey_state is None
+    assert (
+        evaluate_checks(snapshot(host=host, dns=records)).check_coverage["missing-dnssec"].reason
+        == "no_apex"
+    )
+
+
+@pytest.mark.parametrize("spent", [4.5, 5])
+def test_dnskey_stays_inside_shared_dns_deadline(spent):
+    now = 0
+    dnskey_lifetimes = []
+    clients = []
+
+    def resolve(name, kind, *, lifetime, search):
+        nonlocal now
+        if name == f"_dmarc.{APEX}":
+            now += spent
+        if kind == "DNSKEY":
+            dnskey_lifetimes.append(lifetime)
+        raise dns.resolver.NoAnswer
+
+    def factory():
+        client = SimpleNamespace(resolve=resolve, use_edns=lambda **kw: None)
+        clients.append(client)
+        return client
+
+    records = dns_client.query_dns(HOST, APEX, resolver_factory=factory, clock=lambda: now)
+    if spent < 5:
+        assert dnskey_lifetimes == [0.5]
+        assert records.dnskey_state == "nodata"
+        assert len(clients) == 2
+    else:
+        assert dnskey_lifetimes == []
+        assert records.dnskey_state == "error"
+        assert dict(records.errors)["dnskey"] == "timeout"
+        assert len(clients) == 1

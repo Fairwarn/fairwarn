@@ -5,7 +5,8 @@ from urllib.parse import urlsplit
 from jinja2 import Environment
 
 from fairwarn.branding import BrandProfile
-from fairwarn.comparison import STATE_LABELS, comparison_note
+from fairwarn.checks.registry import load_catalog
+from fairwarn.comparison import REASON_EXPLANATIONS, STATE_LABELS, comparison_note
 from fairwarn.models import SEVERITY_RANK, ScanReport, sanitize_evidence
 
 
@@ -45,6 +46,20 @@ def render_html(
         severity: sum(f.severity == severity for f in findings)
         for severity in ("high", "medium", "low")
     }
+    incomplete = [
+        (check_id, entry.reason)
+        for check_id, entry in sorted((report.check_coverage or {}).items())
+        if entry.status != "assessed"
+    ]
+    catalog = load_catalog() if incomplete else {}
+    incomplete_checks = [
+        (
+            catalog[check_id].title if check_id in catalog else check_id,
+            check_id,
+            REASON_EXPLANATIONS.get(reason, "") if reason else "",
+        )
+        for check_id, reason in incomplete
+    ]
     if findings:
         high = counts["high"]
         gaps = len(findings) - high
@@ -58,6 +73,8 @@ def render_html(
         if report.quote is not None and any(item.price is not None for item in report.quote.items):
             takeaway += "; a priced quote is included below"
         takeaway += "."
+    elif incomplete:
+        takeaway = "No findings in the checks that completed. Some checks could not be assessed."
     elif report.collection_warnings:
         takeaway = (
             "No findings were emitted for the checks that completed. "
@@ -90,6 +107,7 @@ def render_html(
         findings=findings,
         counts=counts,
         takeaway=takeaway,
+        incomplete_checks=incomplete_checks,
         covered_titles=covered_titles,
         comparison_states=STATE_LABELS,
         comparison_note=comparison_note,

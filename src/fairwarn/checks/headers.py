@@ -2,7 +2,12 @@ import re
 from collections.abc import Mapping, Sequence
 from urllib.parse import urlsplit
 
-from fairwarn.checks import demote_absence_claims, homepage_issue, make_finding
+from fairwarn.checks import (
+    demote_absence_claims,
+    homepage_absence_blocked,
+    homepage_issue,
+    make_finding,
+)
 from fairwarn.config import HSTS_MIN_MAX_AGE
 from fairwarn.models import CheckAssessment, CheckMeta, Finding, HttpResult, PassiveSnapshot
 
@@ -14,6 +19,7 @@ HEADER_CHECK_IDS = (
     "missing-framing-protection",
     "missing-x-content-type-options",
     "missing-referrer-policy",
+    "missing-permissions-policy",
 )
 
 
@@ -72,6 +78,13 @@ def check_headers(snapshot: PassiveSnapshot, catalog: Mapping[str, CheckMeta]) -
             else f"{where} (status {status}) sent no Referrer-Policy header"
         )
         findings.append(make_finding(catalog["missing-referrer-policy"], "confirmed", evidence))
+    if (
+        response.final_url is not None
+        and not homepage_absence_blocked(snapshot, response)
+        and not any(value.strip(" \t") for value in header_values(response, "permissions-policy"))
+    ):
+        evidence = f"Homepage response (status {status}) sent no nonblank Permissions-Policy header"
+        findings.append(make_finding(catalog["missing-permissions-policy"], "confirmed", evidence))
     return findings
 
 

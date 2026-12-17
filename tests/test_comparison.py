@@ -510,3 +510,33 @@ def test_untrusted_certificate_does_not_block_an_expiry_fix():
     before = make_report(findings=(finding("tls-cert-expiring"),))
     comparison = compare_reports(before, after, ACTIVE_REVISIONS)
     assert entry_by_id(comparison, "tls-cert-expiring").state == "fixed"
+
+
+@pytest.mark.parametrize(
+    ("absence", "reason"),
+    [
+        ({}, "missing_coverage"),
+        ({"outdated-cms": CheckAssessment(2, "assessed")}, "revision_mismatch"),
+        ({"outdated-cms": CheckAssessment(1, "skipped", "stale_cms_table")}, "stale_cms_table"),
+        (
+            {"outdated-cms": CheckAssessment(1, "skipped", "cms_version_unassessed")},
+            "cms_version_unassessed",
+        ),
+        (None, "legacy"),
+    ],
+)
+def test_wave_one_missing_or_incompatible_coverage_blocks_new_and_fixed_claims(absence, reason):
+    present = make_report(
+        (finding("outdated-cms"),), {"outdated-cms": CheckAssessment(1, "assessed")}
+    )
+    absent = make_report(coverage=absence)
+    for before, after, finding_side, absence_side in (
+        (absent, present, "after", "before"),
+        (present, absent, "before", "after"),
+    ):
+        (entry,) = compare_reports(before, after, ACTIVE_REVISIONS).entries
+        assert entry.state == "could_not_verify"
+        assert entry.side == finding_side
+        assert entry.reason == (
+            f"legacy_{absence_side}_no_coverage" if reason == "legacy" else reason
+        )

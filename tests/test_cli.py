@@ -243,8 +243,8 @@ def test_unknown_price_packages_warn_and_preserve_quote(command, monkeypatch, ca
     captured = capsys.readouterr()
     assert captured.err.splitlines() == [
         "fairwarn: warning: unrecognized price package IDs: 'typo-one', 'typo-two'. "
-        "Valid package IDs: cms-hardening, email-auth, security-headers, server-hardening, "
-        "tls-hardening"
+        "Valid package IDs: cms-hardening, dns-hardening, email-auth, security-headers, "
+        "server-hardening, tls-hardening"
     ]
     assert "Quote on request" in captured.out
     assert "Misspelled ID" not in captured.out
@@ -352,6 +352,7 @@ def mocked_scan_snapshot():
                 ("x-content-type-options", "nosniff"),
                 ("referrer-policy", "no-referrer"),
                 ("strict-transport-security", "max-age=31536000"),
+                ("permissions-policy", "geolocation=()"),
             ),
             (),
             "<html></html>",

@@ -1,10 +1,28 @@
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from html.parser import HTMLParser
-from urllib.parse import parse_qsl, urlsplit
+from ipaddress import ip_address
+from typing import Literal
+from urllib.parse import SplitResult, parse_qsl, urljoin, urlsplit
 
-from fairwarn.checks import demote_absence_claims, homepage_issue, make_finding
-from fairwarn.models import CheckAssessment, CheckMeta, Finding, HttpResult, PassiveSnapshot
+from fairwarn.checks import (
+    demote_absence_claims,
+    homepage_absence_blocked,
+    homepage_issue,
+    make_finding,
+)
+from fairwarn.checks.cms import HTML_WHITESPACE, CmsTable, load_cms_table, match_cms
+from fairwarn.config import MAX_BODY_BYTES, MAX_PAGE_EVIDENCE_ITEMS
+from fairwarn.models import (
+    CheckAssessment,
+    CheckMeta,
+    Finding,
+    HttpResult,
+    PassiveSnapshot,
+    normalize_dns_name,
+    registrable_domain,
+)
 
 _CMS_RE = re.compile(r"wordpress|drupal|joomla", re.IGNORECASE)
 _VERSION_RE = re.compile(r"\d+\.\d+")
@@ -17,7 +35,21 @@ _FETCHABLE_LINK_RELS = {
     "manifest",
     "modulepreload",
 }
-PAGE_CHECK_IDS = ("mixed-content-static", "cms-version-exposure")
+_LEGACY_IDS = ("mixed-content-static", "cms-version-exposure")
+_NEW_IDS = ("missing-sri", "insecure-form-action", "outdated-cms")
+PAGE_CHECK_IDS = (*_LEGACY_IDS, *_NEW_IDS)
+_IGNORED_LINK_RELS = _FETCHABLE_LINK_RELS - {"stylesheet"}
+_SCRIPT_TYPES = {
+    "text/javascript",
+    "application/javascript",
+    "text/ecmascript",
+    "application/ecmascript",
+    "application/x-javascript",
+}
+_HTTP_URL = re.compile(r"https?://", re.IGNORECASE | re.ASCII)
+_BAD_URL = re.compile(r"[\x00-\x20\x7f\\]")
+_ASCII_WHITESPACE = re.compile(r"[ \t\n\r\f]+")
+_INERT_TAGS = {"template", "noscript"}
 _WP_ASSET_RE = re.compile(
     r"(?:^|/)wp-includes/(?:css/.+\.css|js/(?:dist/.+|wp-[^/]+|"
     r"admin-bar|comment-reply|heartbeat|quicktags|shortcode|utils)(?:\.min)?\.js)$"
@@ -28,11 +60,34 @@ _WP_LIBRARY_RE = re.compile(
 _WP_VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
 
 
+@dataclass(frozen=True)
+class ResourceRef:
+    tag: Literal["script", "link"]
+    url: str
+    integrity: str
+
+
+@dataclass(frozen=True)
+class PageEvidence:
+    refs: tuple[tuple[str, str, bool], ...]
+    generators: tuple[str, ...]
+    resources: tuple[ResourceRef, ...]
+    form_actions: tuple[str, ...]
+    base_href: str | None
+    cms_generators: tuple[str, ...]
+    truncated: bool
+
+
 class _PageParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.refs: list[tuple[str, str, bool]] = []
         self.generators: list[str] = []
+        self.resources: list[ResourceRef] = []
+        self.form_actions: list[str] = []
+        self.base_href: str | None = None
+        self.cms_generators: list[str] = []
+        self.inert: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = {name.casefold(): value or "" for name, value in attrs}
@@ -50,32 +105,65 @@ class _PageParser(HTMLParser):
         elif tag in ("script", "img", "iframe") and attributes.get("src"):
             self.refs.append((tag, attributes["src"], True))
 
+        if tag in _INERT_TAGS:
+            self.inert.append(tag)
+        if self.inert:
+            return
 
-def parse_homepage(response: HttpResult) -> _PageParser | None:
-    """Parse the homepage body once; None marks a parse failure."""
+        first: dict[str, str] = {}
+        for name, value in attrs:
+            first.setdefault(name.casefold(), value or "")
+        integrity = first.get("integrity", "").strip(HTML_WHITESPACE)
+        if tag == "script" and "src" in first:
+            script_type = first.get("type", "").strip(HTML_WHITESPACE).casefold()
+            essence = script_type.partition(";")[0].strip(HTML_WHITESPACE)
+            if script_type in ("", "module") or essence in _SCRIPT_TYPES:
+                self.resources.append(ResourceRef("script", first["src"], integrity))
+        elif tag == "link" and "href" in first:
+            tokens = set(_ASCII_WHITESPACE.split(first.get("rel", "").casefold()))
+            if "stylesheet" in tokens and not tokens.intersection(_IGNORED_LINK_RELS):
+                self.resources.append(ResourceRef("link", first["href"], integrity))
+        elif tag == "form" and "action" in first:
+            self.form_actions.append(first["action"])
+        elif tag == "base" and self.base_href is None and "href" in first:
+            self.base_href = first["href"]
+        elif (
+            tag == "meta" and first.get("name", "").strip(HTML_WHITESPACE).casefold() == "generator"
+        ):
+            if "content" in first:
+                self.cms_generators.append(first["content"])
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.inert and tag == self.inert[-1]:
+            self.inert.pop()
+
+
+def parse_homepage(response: HttpResult) -> PageEvidence | None:
     parser = _PageParser()
     try:
-        parser.feed(response.body_text)
+        parser.feed(response.body_text[:MAX_BODY_BYTES])
         parser.close()
     except Exception:
         return None
-    return parser
+    return PageEvidence(
+        tuple(parser.refs),
+        tuple(parser.generators),
+        tuple(parser.resources),
+        tuple(parser.form_actions),
+        parser.base_href,
+        tuple(parser.cms_generators),
+        response.body_truncated or len(response.body_text) > MAX_BODY_BYTES,
+    )
 
 
-def check_page(snapshot: PassiveSnapshot, catalog: Mapping[str, CheckMeta]) -> list[Finding]:
-    response = snapshot.homepage_response
-    if response is None or not response.body_text:
-        return []
-    parser = parse_homepage(response)
-    if parser is None:
-        # The coverage result records error/parse_error for the failed parse.
-        return []
-
+def _legacy_findings(
+    parsed: PageEvidence, https_page: bool, catalog: Mapping[str, CheckMeta]
+) -> list[Finding]:
     findings = []
-    if urlsplit(response.final_url or "").scheme == "https":
+    if https_page:
         mixed = [
             f"{tag}: {url}"
-            for tag, url, fetchable in parser.refs
+            for tag, url, fetchable in parsed.refs
             if fetchable and url.strip().casefold().startswith("http://")
         ]
         if mixed:
@@ -85,10 +173,10 @@ def check_page(snapshot: PassiveSnapshot, catalog: Mapping[str, CheckMeta]) -> l
 
     exposed = [
         f"generator meta: {content}"
-        for content in parser.generators
+        for content in parsed.generators
         if _CMS_RE.search(content) and _VERSION_RE.search(content)
     ]
-    exposed += [f"{tag}: {url}" for tag, url, _ in parser.refs if is_versioned_wp_asset(url)]
+    exposed += [f"{tag}: {url}" for tag, url, _ in parsed.refs if is_versioned_wp_asset(url)]
     if exposed:
         findings.append(make_finding(catalog["cms-version-exposure"], "likely", "\n".join(exposed)))
     return findings
@@ -111,30 +199,173 @@ def is_versioned_wp_asset(url: str) -> bool:
     )
 
 
-def page_coverage(snapshot: PassiveSnapshot) -> dict[str, CheckAssessment]:
+def _http_parts(url: str) -> SplitResult | None:
+    if not _HTTP_URL.match(url) or _BAD_URL.search(url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        if not host or parts.username is not None or parts.netloc.endswith(":"):
+            return None
+        _ = parts.port
+        if "[" in parts.netloc:
+            literal, _, suffix = parts.netloc.partition("]")
+            if literal.lower() != f"[{host}" or (suffix and not suffix.startswith(":")):
+                return None
+            if "%" in host:
+                return None
+            ip_address(host)
+        elif normalize_dns_name(host) is None:
+            return None
+    except ValueError:
+        return None
+    return parts
+
+
+def _address_evidence(tag: str, parts: SplitResult) -> str:
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{tag}: {parts.scheme}://{host}{parts.path}"
+
+
+def _base_scheme(final_url: str, href: str | None) -> str:
+    base = (href or "").strip(HTML_WHITESPACE)
+    if not base or _BAD_URL.search(base):
+        return "https"
+    try:
+        base_parts = urlsplit(base)
+        if base_parts.scheme and not _HTTP_URL.match(base):
+            return "https"
+        if base.startswith("//") and not base_parts.netloc:
+            return "https"
+        resolved = _http_parts(urljoin(final_url, base))
+    except ValueError:
+        return "https"
+    return resolved.scheme if resolved is not None else "https"
+
+
+def _sri_evidence(parsed: PageEvidence, final_url: str) -> tuple[list[str], bool]:
+    page = _http_parts(final_url)
+    site = registrable_domain(page.hostname or "") if page is not None else None
+    scheme = _base_scheme(final_url, parsed.base_href)
+    evidence: list[str] = []
+    unclassifiable = False
+    for ref in parsed.resources:
+        if ref.integrity:
+            continue
+        url = ref.url.strip(HTML_WHITESPACE)
+        if url.startswith("//") and not parsed.truncated:
+            url = f"{scheme}:{url}"
+        if not _HTTP_URL.match(url):
+            continue
+        parts = _http_parts(url)
+        other = registrable_domain(parts.hostname or "") if parts is not None else None
+        if site is None or other is None or parts is None:
+            unclassifiable = True
+        elif site != other:
+            evidence.append(_address_evidence(ref.tag, parts))
+            if len(evidence) == MAX_PAGE_EVIDENCE_ITEMS:
+                break
+    return evidence, unclassifiable
+
+
+def _form_evidence(parsed: PageEvidence) -> tuple[list[str], bool]:
+    evidence: list[str] = []
+    unclassifiable = False
+    for action in parsed.form_actions:
+        url = action.strip(HTML_WHITESPACE)
+        if url[:7].lower() != "http://":
+            continue
+        parts = _http_parts(url)
+        if parts is None:
+            unclassifiable = True
+        else:
+            evidence.append(_address_evidence("form", parts))
+            if len(evidence) == MAX_PAGE_EVIDENCE_ITEMS:
+                break
+    return evidence, unclassifiable
+
+
+def evaluate_page(
+    snapshot: PassiveSnapshot, catalog: Mapping[str, CheckMeta], table: CmsTable
+) -> tuple[list[Finding], dict[str, CheckAssessment]]:
     response = snapshot.homepage_response
     if response is None:
-        reason = homepage_issue(snapshot)
-        return {check_id: CheckAssessment(1, "error", reason) for check_id in PAGE_CHECK_IDS}
-    https_page = urlsplit(response.final_url or "").scheme == "https"
-    coverage = {
-        "mixed-content-static": (
-            CheckAssessment(1, "assessed")
-            if https_page
-            else CheckAssessment(1, "skipped", "non_https")
-        ),
-        "cms-version-exposure": CheckAssessment(1, "assessed"),
-    }
-    problem = None
+        issue = CheckAssessment(1, "error", homepage_issue(snapshot))
+        return [], dict.fromkeys(PAGE_CHECK_IDS, issue)
+
+    final_url = response.final_url or ""
+    https_page = urlsplit(final_url).scheme == "https"
+    parsed = parse_homepage(response) if response.body_text else None
+    body_issue = None
     if not response.body_text:
-        problem = CheckAssessment(1, "skipped", "empty_body")
-    elif response.body_truncated:
-        problem = CheckAssessment(1, "skipped", "truncated_body")
-    elif parse_homepage(response) is None:
-        problem = CheckAssessment(1, "error", "parse_error")
-    if problem is not None:
-        return {
-            check_id: entry if entry.status == "skipped" else problem
-            for check_id, entry in coverage.items()
-        }
-    return demote_absence_claims(coverage, snapshot, response)
+        body_issue = CheckAssessment(1, "skipped", "empty_body")
+    elif parsed is None:
+        body_issue = CheckAssessment(1, "error", "parse_error")
+    elif parsed.truncated:
+        body_issue = CheckAssessment(1, "skipped", "truncated_body")
+
+    assessed = CheckAssessment(1, "assessed")
+    non_https = CheckAssessment(1, "skipped", "non_https")
+    coverage = demote_absence_claims(
+        {
+            "mixed-content-static": (body_issue or assessed) if https_page else non_https,
+            "cms-version-exposure": body_issue or assessed,
+        },
+        snapshot,
+        response,
+    )
+    if parsed is None and response.body_text and response.body_truncated:
+        for check_id in _LEGACY_IDS:
+            if coverage[check_id].reason == "parse_error":
+                coverage[check_id] = CheckAssessment(1, "skipped", "truncated_body")
+
+    findings = _legacy_findings(parsed, https_page, catalog) if parsed is not None else []
+    if not final_url or homepage_absence_blocked(snapshot, response):
+        coverage.update(
+            dict.fromkeys(_NEW_IDS, CheckAssessment(1, "skipped", "missing_observation"))
+        )
+        return findings, coverage
+
+    for check_id in _NEW_IDS:
+        coverage[check_id] = (
+            non_https if check_id != "outdated-cms" and not https_page else (body_issue or assessed)
+        )
+    if parsed is None:
+        return findings, coverage
+
+    if https_page:
+        for check_id, (evidence, unclassifiable) in (
+            ("missing-sri", _sri_evidence(parsed, final_url)),
+            ("insecure-form-action", _form_evidence(parsed)),
+        ):
+            if evidence:
+                findings.append(make_finding(catalog[check_id], "confirmed", "\n".join(evidence)))
+                coverage[check_id] = assessed
+            elif unclassifiable and body_issue is None:
+                coverage[check_id] = CheckAssessment(1, "skipped", "unclassifiable_resource")
+
+    if body_issue is None:
+        row, reason = match_cms(parsed.cms_generators, table, snapshot.scanned_at_utc.date())
+        if reason is not None:
+            coverage["outdated-cms"] = CheckAssessment(1, "skipped", reason)
+        if row is not None and row.status != "reference":
+            version = ".".join(map(str, row.version))
+            status = "end of life" if row.status == "eol" else "outdated"
+            evidence_text = (
+                f"Homepage declares {row.product} {version}. Table dated {table.table_date} "
+                f"lists it as {status}. Source: {row.source}."
+            )
+            findings.append(make_finding(catalog["outdated-cms"], "likely", evidence_text))
+    return findings, coverage
+
+
+def check_page(snapshot: PassiveSnapshot, catalog: Mapping[str, CheckMeta]) -> list[Finding]:
+    return evaluate_page(snapshot, catalog, load_cms_table())[0]
+
+
+def page_coverage(snapshot: PassiveSnapshot) -> dict[str, CheckAssessment]:
+    from fairwarn.checks.registry import load_catalog
+
+    return evaluate_page(snapshot, load_catalog(), load_cms_table())[1]
