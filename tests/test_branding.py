@@ -3,13 +3,15 @@
 import base64
 import io
 import os
+import shutil
 import stat
 
 import pytest
 import yaml
 from PIL import Image, PngImagePlugin
 
-from fairwarn.branding import brand_input_paths, load_brand
+from fairwarn.branding import load_brand, load_brand_inputs
+from fairwarn.config import MAX_LOGO_BYTES
 from fairwarn.errors import BrandError
 
 
@@ -188,6 +190,7 @@ VALID_LINKS = [
     "https://studio.example/contact",
     "https://studio.example:8443/path?plan=web#form",
     "https://8.8.8.8/",
+    "https://0x8.8.8.8/",
     "https://[::ffff:8.8.8.8]/",
     "mailto:hi@studio.example",
     "mailto:First.Last+tag@sub.example.com",
@@ -200,6 +203,9 @@ INVALID_LINKS = [
     "ftp://studio.example/",
     "//studio.example/",
     "https://user:pw@studio.example/",
+    "https://user@studio.example/",
+    "https://:pw@studio.example/",
+    "https://@studio.example/",
     "https://127.0.0.1/",
     "https://10.0.0.1/",
     "https://169.254.1.1/",
@@ -209,6 +215,14 @@ INVALID_LINKS = [
     "https://[::ffff:127.0.0.1]/",
     "https://localhost/",
     "https://999.1.2.3/",
+    "https://2130706433/",
+    "https://0x7f000001/",
+    "https://0x7f.1/",
+    "https://0177.0.0.1/",
+    "https://0177.1/",
+    "https://example.0x1/",
+    "https://example.com.0x8/",
+    "https://1.2.3.4.5/",
     "https://studio.example:0/",
     "https://studio.example:70000/",
     "https://studio.example:port/",
@@ -220,11 +234,14 @@ INVALID_LINKS = [
     "https://studio.example/\u202e",
     "mailto:hi@studio.example?subject=hi",
     "mailto:hi@studio.example#frag",
+    "mailto:hi@studio.example?",
+    "mailto:hi@studio.example#",
     "mailto:hi%40studio.example",
     "mailto:a@b@c.example",
     "mailto:@studio.example",
     "mailto:hi@",
     "mailto:hi@127.0.0.1",
+    "mailto:hi@0x7f.1",
     "mailto:hi@localhost",
     "mailto:hi@stu dio.example",
     "mailto:hi@studio_ex.example",
@@ -253,7 +270,7 @@ def test_invalid_contact_links_rejected(tmp_path, url):
         (b"GIF89a" + b"\x00" * 40, "PNG or JPEG"),
         (b"BM" + b"\x00" * 40, "PNG or JPEG"),
         (b"RIFF....WEBPVP8 " + b"\x00" * 32, "PNG or JPEG"),
-        (b"\x89PNG\r\n\x1a\n" + b"garbage that is not a chunk", "readable"),
+        (b"\x89PNG\r\n\x1a\n" + b"garbage that is not a chunk", "well-formed PNG"),
     ],
 )
 def test_logo_magic_bytes_reject_non_rasters(tmp_path, data, fragment):
@@ -263,11 +280,35 @@ def test_logo_magic_bytes_reject_non_rasters(tmp_path, data, fragment):
 
 def test_corrupt_and_truncated_rasters_rejected(tmp_path):
     write_logo(tmp_path, png_bytes()[:24], "cut.png")
-    expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: cut.png\n"), "readable")
+    expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: cut.png\n"), "complete PNG")
     write_logo(tmp_path, jpeg_bytes()[:32], "cut.jpg")
     expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: cut.jpg\n"), "readable")
     write_logo(tmp_path, b"\xff\xd8\xff\xe0" + b"\x00" * 64, "fake.jpg")
     expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: fake.jpg\n"), "readable")
+
+
+def test_png_without_the_closing_chunk_rejected(tmp_path):
+    body = png_bytes((64, 64))
+    write_logo(tmp_path, body[:-12], "no-iend.png")
+    expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: no-iend.png\n"), "complete PNG")
+    write_logo(tmp_path, body + b"\x89PNG\r\n\x1a\n", "trailing.png")
+    expect_brand_error(
+        write_brand(tmp_path, "name: S\nlogo_path: trailing.png\n"), "well-formed PNG"
+    )
+
+
+def test_corrupt_pixel_data_rejected_after_a_full_decode(tmp_path):
+    body = bytearray(png_bytes((64, 64)))
+    idat_start = len(b"\x89PNG\r\n\x1a\n") + 12 + 13  # signature + IHDR chunk
+    idat_length = int.from_bytes(body[idat_start : idat_start + 4], "big")
+    data_start = idat_start + 8
+    for offset in range(data_start + 2, data_start + idat_length - 2, 16):
+        body[offset] ^= 0xFF
+    write_logo(tmp_path, bytes(body), "broken-idat.png")
+    expect_brand_error(
+        write_brand(tmp_path, "name: S\nlogo_path: broken-idat.png\n"),
+        "readable static image",
+    )
 
 
 def test_oversized_logo_bytes_rejected(tmp_path):
@@ -342,17 +383,97 @@ def test_unsafe_logo_paths_rejected(tmp_path, value):
     )
 
 
-def test_logo_symlinks_rejected(tmp_path):
+def test_logo_symlink_file_rejected_for_the_symlink(tmp_path):
     real = write_logo(tmp_path, png_bytes(), "real.png")
     link = tmp_path / "logo.png"
     link.symlink_to(real)
-    expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: logo.png\n"), "logo_path")
+    expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: logo.png\n"), "symbolic links")
+    assert real.exists()
 
-    outside = tmp_path.parent
-    (tmp_path / "escape").symlink_to(outside, target_is_directory=True)
+
+def test_logo_symlinked_directory_with_a_real_raster_rejected(tmp_path):
+    (tmp_path / "vault").mkdir()
+    write_logo(tmp_path / "vault", jpeg_bytes(), "mark.jpg")
+    (tmp_path / "alias").symlink_to(tmp_path / "vault", target_is_directory=True)
+    expect_brand_error(
+        write_brand(tmp_path, "name: S\nlogo_path: alias/mark.jpg\n"), "Not a directory"
+    )
+
+
+def test_logo_symlink_outside_directory_rejected_by_containment(tmp_path):
+    (tmp_path / "outside").mkdir()
+    write_logo(tmp_path / "outside", png_bytes(), "logo.png")
+    (tmp_path / "escape").symlink_to(tmp_path.parent, target_is_directory=True)
     expect_brand_error(
         write_brand(tmp_path, "name: S\nlogo_path: escape/logo.png\n"), "inside the brand"
     )
+
+
+def test_directory_swap_before_the_walk_cannot_redirect_the_logo(tmp_path, monkeypatch):
+    import fairwarn.branding as branding
+
+    (tmp_path / "vault").mkdir()
+    write_logo(tmp_path / "vault", png_bytes(), "logo.png")
+    (tmp_path / "raided").mkdir()
+    write_logo(tmp_path / "raided", jpeg_bytes(), "logo.png")
+    original = branding._resolved_logo_path
+
+    def swap_then_resolve(yaml_dir, value, path):
+        resolved = original(yaml_dir, value, path)
+        shutil.rmtree(tmp_path / "vault")
+        (tmp_path / "vault").symlink_to(tmp_path / "raided", target_is_directory=True)
+        return resolved
+
+    monkeypatch.setattr(branding, "_resolved_logo_path", swap_then_resolve)
+    expect_brand_error(
+        write_brand(tmp_path, "name: S\nlogo_path: vault/logo.png\n"), "Not a directory"
+    )
+
+
+def test_cyclic_logo_symlink_keeps_the_field_diagnostic(tmp_path):
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop, target_is_directory=True)
+    expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: loop/logo.png\n"), "logo_path")
+
+
+def test_transparency_survives_the_reencode_as_alpha(tmp_path):
+    buffer = io.BytesIO()
+    image = Image.new("RGB", (4, 4), (0, 255, 0))
+    image.putpixel((0, 0), (255, 0, 0))
+    image.save(buffer, format="PNG", transparency=(255, 0, 0))
+    write_logo(tmp_path, buffer.getvalue(), "key.png")
+    profile = load_brand(write_brand(tmp_path, "name: S\nlogo_path: key.png\n"))
+    clean = Image.open(io.BytesIO(base64.b64decode(profile.logo_data_url.split(",", 1)[1])))
+    assert clean.mode == "RGBA"
+    assert clean.getpixel((0, 0))[3] == 0 and clean.getpixel((1, 1))[3] == 255
+
+    gray = io.BytesIO()
+    tone = Image.new("L", (4, 4), 255)
+    tone.putpixel((0, 0), 0)
+    tone.save(gray, format="PNG", transparency=0)
+    write_logo(tmp_path, gray.getvalue(), "tone.png")
+    profile = load_brand(write_brand(tmp_path, "name: S\nlogo_path: tone.png\n"))
+    clean = Image.open(io.BytesIO(base64.b64decode(profile.logo_data_url.split(",", 1)[1])))
+    assert clean.mode == "LA"
+    assert clean.getpixel((0, 0))[1] == 0 and clean.getpixel((1, 1))[1] == 255
+
+
+def test_oversized_logo_reads_stay_inside_the_budget(tmp_path, monkeypatch):
+    import fairwarn.branding as branding
+
+    body = png_bytes((600, 600))
+    write_logo(tmp_path, body + b"\x00" * (MAX_LOGO_BYTES + 1024 - len(body)))
+    reads = []
+    real_read = os.read
+
+    def counted(fd, size):
+        reads.append(size)
+        return real_read(fd, size)
+
+    monkeypatch.setattr(branding.os, "read", counted)
+    expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: logo.png\n"), "size limit")
+    assert reads
+    assert max(reads) <= MAX_LOGO_BYTES + 1
 
 
 def test_logo_must_be_regular_file(tmp_path):
@@ -367,11 +488,13 @@ def test_logo_must_be_regular_file(tmp_path):
     )
 
 
-def test_brand_input_paths_include_resolved_logo(tmp_path):
+def test_brand_inputs_carry_paths_from_the_single_load(tmp_path):
     path = write_brand(tmp_path, "name: S\n")
-    assert brand_input_paths(path) == (path,)
+    assert load_brand_inputs(path).paths == (path,)
     logo = write_logo(tmp_path, png_bytes())
     branded = write_brand(tmp_path, "name: S\nlogo_path: logo.png\n")
-    assert brand_input_paths(branded) == (branded, logo)
-    assert os.path.samestat(logo.stat(), brand_input_paths(branded)[1].stat())
-    assert stat.S_ISREG(os.stat(brand_input_paths(branded)[1]).st_mode)
+    inputs = load_brand_inputs(branded)
+    assert inputs.paths == (branded, logo)
+    assert os.path.samestat(logo.stat(), inputs.paths[1].stat())
+    assert stat.S_ISREG(os.stat(inputs.paths[1]).st_mode)
+    assert inputs.profile.logo_data_url.startswith("data:image/png;base64,")

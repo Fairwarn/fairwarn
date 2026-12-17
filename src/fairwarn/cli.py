@@ -12,7 +12,7 @@ from fairwarn.ai import (
     normalize_business_type,
     request_ai,
 )
-from fairwarn.branding import BrandProfile, brand_input_paths, load_brand
+from fairwarn.branding import BrandInputs, BrandProfile, load_brand_inputs
 from fairwarn.checks.registry import ACTIVE_REVISIONS, evaluate_checks
 from fairwarn.collector import collect_snapshot
 from fairwarn.comparison import compare_reports, requested_key, requested_target_key
@@ -108,13 +108,13 @@ def _run_diff(args: argparse.Namespace) -> int:
     before = load_report(Path(args.before))
     after = load_report(Path(args.after))
     card = load_price_card(args.prices) if args.prices else None
-    brand = load_brand(args.brand) if args.brand else None
+    branded = load_brand_inputs(args.brand) if args.brand else None
     comparison = compare_reports(before, after, ACTIVE_REVISIONS)
     quote = build_quote(after.findings, card) if card else after.quote
     current = replace(after, quote=quote, comparison=comparison)
     destination = _destination(args)
-    _refuse_output_collision(destination, _input_paths(args))
-    write_report(destination, _render(args, current, brand=brand))
+    _refuse_output_collision(destination, _input_paths(args, branded))
+    write_report(destination, _render(args, current, brand=branded.profile if branded else None))
     return int(_breached(current.findings, args.fail_on))
 
 
@@ -122,13 +122,14 @@ def _run_scan(args: argparse.Namespace) -> int:
     if args.format == "json" and args.brand is not None:
         raise FairwarnError("--brand requires --format html")
     business_type = _validate_ai_flags(args)
-    brand = load_brand(args.brand) if args.brand else None
+    branded = load_brand_inputs(args.brand) if args.brand else None
+    brand = branded.profile if branded else None
     baseline = load_report(args.baseline) if args.baseline else None
     card = load_price_card(args.prices) if args.prices else None
     if baseline is not None and requested_key(baseline) != requested_target_key(args.url):
         raise ReportInputError("comparison targets differ (requested URL)")
     destination = _destination(args)
-    _refuse_output_collision(destination, _input_paths(args))
+    _refuse_output_collision(destination, _input_paths(args, branded))
     snapshot = collect_snapshot(args.url)
     run = evaluate_checks(snapshot)
     findings = run.findings
@@ -149,7 +150,7 @@ def _run_scan(args: argparse.Namespace) -> int:
     if baseline is not None:
         comparison = compare_reports(baseline, report, ACTIVE_REVISIONS)
         report = replace(report, comparison=comparison)
-    outreach = _outreach_destination(args, destination) if args.outreach_output else None
+    outreach = _outreach_destination(args, destination, branded) if args.outreach_output else None
     ai_text = None
     if args.ai and (args.format == "html" or outreach is not None):
         try:
@@ -181,11 +182,13 @@ def _validate_ai_flags(args: argparse.Namespace) -> str | None:
     return None
 
 
-def _outreach_destination(args: argparse.Namespace, destination: str) -> Path | None:
+def _outreach_destination(
+    args: argparse.Namespace, destination: str, branded: BrandInputs | None
+) -> Path | None:
     outreach = args.outreach_output
     report_path = None if destination == "-" else Path(destination)
     try:
-        _refuse_output_collision(str(outreach), (*_input_paths(args), report_path))
+        _refuse_output_collision(str(outreach), (*_input_paths(args, branded), report_path))
         outreach.lstat()
     except FileNotFoundError:
         return outreach
@@ -205,15 +208,17 @@ def _destination(args: argparse.Namespace) -> str:
     return "fairwarn-report.html" if args.format == "html" else "-"
 
 
-def _input_paths(args: argparse.Namespace) -> tuple[Path | None, ...]:
+def _input_paths(
+    args: argparse.Namespace, branded: BrandInputs | None = None
+) -> tuple[Path | None, ...]:
     paths = [
         getattr(args, "baseline", None),
         getattr(args, "before", None),
         getattr(args, "after", None),
         args.prices,
     ]
-    if args.brand is not None:
-        paths.extend(brand_input_paths(args.brand))
+    if branded is not None:
+        paths.extend(branded.paths)
     return tuple(paths)
 
 

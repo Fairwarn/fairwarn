@@ -24,8 +24,8 @@ _LOGO_CSP = (
 def brand(**overrides):
     fields = {
         "name": "Studio & Sons <2>",
-        "contact_url": "https://studio.example/contact",
-        "cta_label": "Talk to us",
+        "contact_url": 'https://studio.example/a?x=1&y=<2>&z="q"',
+        "cta_label": "<b>Talk</b> & win",
         "logo_data_url": "data:image/png;base64,iVBORw0KGgo=",
         "footer_text": 'Footer "quoted" & <b>text</b>',
     }
@@ -257,16 +257,46 @@ def test_branded_report_embeds_logo_and_opens_csp_data_source():
     )
 
 
-def test_brand_renders_escaped_name_cta_and_footer():
-    html = render_html(report(), brand=brand())
+def test_brand_renders_escaped_name_cta_and_footer(tmp_path):
+    from fairwarn.branding import load_brand
+
+    source = tmp_path / "studio.yaml"
+    source.write_text(
+        "name: 'Studio & Sons <2>'\n"
+        "contact_url: 'https://studio.example/a?x=1&y=<2>&z=\"q\"'\n"
+        "cta_label: '<b>Talk</b> & win'\n"
+        "footer_text: 'Footer \"quoted\" & <b>text</b>'\n",
+        encoding="utf-8",
+    )
+    html = render_html(report(), brand=load_brand(source))
     assert "Studio &amp; Sons &lt;2&gt;" in html and "<2>" not in html
     assert (
-        '<a class="agency-cta" href="https://studio.example/contact" '
-        'rel="noopener noreferrer">Talk to us</a>' in html
+        '<a class="agency-cta" href="https://studio.example/a?x=1&amp;y=&lt;2&gt;'
+        '&amp;z=&#34;q&#34;" rel="noopener noreferrer">&lt;b&gt;Talk&lt;/b&gt; &amp; win</a>'
+        in html
     )
+    assert "<b>Talk</b>" not in html
+    assert 'href="https://studio.example/a?x=1&y=' not in html
     footer = html.split('<footer class="agency-footer">', 1)[1].split("</footer>", 1)[0]
     assert "Footer &#34;quoted&#34; &amp; &lt;b&gt;text&lt;/b&gt;" in footer
     assert "<b>" not in footer and "<script" not in html
+
+
+def test_json_renderer_never_carries_branding_fields():
+    profile = brand()
+    html = render_html(report(), brand=profile)
+    data = json.dumps(json.loads(render_json(report())))
+    escaped = {
+        profile.name: "Studio &amp; Sons &lt;2&gt;",
+        profile.cta_label: "&lt;b&gt;Talk&lt;/b&gt; &amp; win",
+        profile.footer_text: "Footer &#34;quoted&#34; &amp; &lt;b&gt;text&lt;/b&gt;",
+        profile.contact_url: "https://studio.example/a?x=1&amp;y=&lt;2&gt;&amp;z=&#34;q&#34;",
+        profile.logo_data_url: profile.logo_data_url,
+    }
+    for raw, markup in escaped.items():
+        assert markup in html
+        assert raw not in data
+        assert markup not in data
 
 
 def test_brand_without_logo_keeps_closed_csp_and_no_image():

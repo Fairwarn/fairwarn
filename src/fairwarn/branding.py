@@ -86,30 +86,49 @@ class BrandProfile:
     footer_text: str | None = None
 
 
+class BrandInputs(NamedTuple):
+    profile: BrandProfile
+    paths: tuple[Path, ...]
+
+
 def load_brand(path: Path) -> BrandProfile:
-    fields = _parse_fields(path)
-    logo_data_url = (
-        None if fields.logo_path is None else _load_logo(path.parent, fields.logo_path, path)
-    )
-    return BrandProfile(
+    return load_brand_inputs(path).profile
+
+
+def load_brand_inputs(path: Path) -> BrandInputs:
+    """Parse the brand file once and keep its exact local inputs for collision checks."""
+    dir_fd = _open_directory(path.parent, path)
+    try:
+        fields = _parse_fields(path, dir_fd)
+        paths = (path,)
+        logo_data_url = None
+        if fields.logo_path is not None:
+            logo_input = _resolved_logo_path(path.parent, fields.logo_path, path)
+            logo_data_url = _load_logo(dir_fd, fields.logo_path, path)
+            paths = (path, logo_input)
+    finally:
+        os.close(dir_fd)
+    profile = BrandProfile(
         fields.name,
         fields.contact_url,
         fields.cta_label,
         logo_data_url,
         fields.footer_text,
     )
+    return BrandInputs(profile, paths)
 
 
-def brand_input_paths(brand_path: Path) -> tuple[Path, ...]:
-    """Local files the brand introduces, for output-collision checks."""
-    fields = _parse_fields(brand_path)
-    if fields.logo_path is None:
-        return (brand_path,)
-    return (brand_path, _resolved_logo_path(brand_path.parent, fields.logo_path, brand_path))
+def _open_directory(directory: Path, path: Path) -> int:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        return os.open(directory, flags)
+    except OSError as exc:
+        reason = exc.strerror or "could not open directory"
+        raise BrandError(f"Invalid brand file {path}: {reason}") from None
 
 
-def _parse_fields(path: Path) -> _Fields:
-    data = _load_mapping(path)
+def _parse_fields(path: Path, dir_fd: int) -> _Fields:
+    data = _load_mapping(path, dir_fd)
     for key in data:
         if key not in _FIELDS:
             raise BrandError(f"Invalid brand file {path}: unknown key {key}")
@@ -129,8 +148,8 @@ def _parse_fields(path: Path) -> _Fields:
     return _Fields(name, contact_url, cta_label, logo_path, footer_text)
 
 
-def _load_mapping(path: Path) -> dict:
-    source = _read_bounded_source(path, MAX_BRAND_BYTES, "brand file")
+def _load_mapping(path: Path, dir_fd: int) -> dict:
+    source = _read_bounded_source(path, MAX_BRAND_BYTES, "brand file", dir_fd=dir_fd)
     try:
         data = yaml.load(source, Loader=_FlatLoader)
     except (yaml.YAMLError, TypeError, ValueError, RecursionError):
@@ -140,10 +159,11 @@ def _load_mapping(path: Path) -> dict:
     return data
 
 
-def _read_bounded_source(path: Path, limit: int, kind: str) -> bytes:
+def _read_bounded_source(path: Path, limit: int, kind: str, *, dir_fd: int | None = None) -> bytes:
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    name = path.name if dir_fd is not None else path
     try:
-        fd = os.open(path, flags)
+        fd = os.open(name, flags, dir_fd=dir_fd)
     except OSError as exc:
         reason = exc.strerror or "could not open file"
         raise BrandError(f"Invalid {kind} {path}: {reason}") from None
@@ -204,7 +224,7 @@ def _validate_contact_url(value: str | None, path: Path) -> str | None:
     if parts.scheme != "https":
         raise BrandError(f"Invalid brand file {path}: contact_url must use https or mailto")
     _reject_encoded_controls(value, path)
-    if parts.username or parts.password:
+    if parts.username is not None or parts.password is not None:
         raise BrandError(f"Invalid brand file {path}: contact_url must not carry credentials")
     try:
         port = parts.port
@@ -218,7 +238,7 @@ def _validate_contact_url(value: str | None, path: Path) -> str | None:
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
-        _validate_hostname(host, path)
+        _validate_hostname(host, path, allow_ipv4=True)
         return value
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         address = address.ipv4_mapped
@@ -228,7 +248,7 @@ def _validate_contact_url(value: str | None, path: Path) -> str | None:
 
 
 def _validate_mailto(value: str, parts, path: Path) -> str:
-    if "%" in value or parts.query or parts.fragment:
+    if "%" in value or "?" in value or "#" in value:
         raise BrandError(f"Invalid brand file {path}: contact_url mailto link is too complex")
     address = parts.path
     local, separator, domain = address.rpartition("@")
@@ -247,7 +267,49 @@ def _validate_mailto(value: str, parts, path: Path) -> str:
     raise BrandError(f"Invalid brand file {path}: contact_url needs a DNS mail host")
 
 
-def _validate_hostname(host: str, path: Path, *, minimum_two: bool = True) -> None:
+def _ipv4_number(part: str) -> int | None:
+    """Parse one authority label the way browsers do: decimal, hex or octal."""
+    if not part:
+        return None
+    digits = part
+    radix = 10
+    if len(part) >= 2 and part[:2] in ("0x", "0X"):
+        radix, digits = 16, part[2:]
+    elif len(part) >= 2 and part[0] == "0":
+        radix, digits = 8, part[1:]
+    if not digits:
+        return 0
+    try:
+        return int(digits, radix)
+    except ValueError:
+        return None
+
+
+def _ends_in_number(labels: list[str]) -> bool:
+    last = labels[-1]
+    return last.isdigit() or _ipv4_number(last) is not None
+
+
+def _parse_ipv4(labels: list[str]) -> ipaddress.IPv4Address | None:
+    parts = list(labels)
+    if len(parts) > 4:
+        return None
+    for part in parts[:-1]:
+        number = _ipv4_number(part)
+        if number is None or number > 255:
+            return None
+    last = _ipv4_number(parts[-1])
+    if last is None or last >= 256 ** (5 - len(parts)):
+        return None
+    value = 0
+    for index in range(len(parts) - 1):
+        value += _ipv4_number(parts[index]) * 256 ** (3 - index)
+    return ipaddress.IPv4Address(value + last)
+
+
+def _validate_hostname(
+    host: str, path: Path, *, minimum_two: bool = True, allow_ipv4: bool = False
+) -> None:
     if len(host) > 253:
         raise BrandError(f"Invalid brand file {path}: contact_url host is too long")
     labels = host.split(".")
@@ -256,8 +318,14 @@ def _validate_hostname(host: str, path: Path, *, minimum_two: bool = True) -> No
     for label in labels:
         if not _LABEL.fullmatch(label):
             raise BrandError(f"Invalid brand file {path}: contact_url has an invalid host")
-    if labels[-1].isdigit():
+    if not _ends_in_number(labels):
+        return
+    # Browsers read numeric authorities as IPv4 literals, so parse it as one.
+    address = _parse_ipv4(labels)
+    if address is None or not allow_ipv4:
         raise BrandError(f"Invalid brand file {path}: contact_url has an invalid host")
+    if not address.is_global:
+        raise BrandError(f"Invalid brand file {path}: contact_url host is not a public address")
 
 
 def _reject_encoded_controls(value: str, path: Path) -> None:
@@ -279,7 +347,7 @@ def _resolved_logo_path(yaml_dir: Path, value: str, path: Path) -> Path:
     try:
         root = yaml_dir.resolve(strict=True)
         target = (yaml_dir / value).resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         raise BrandError(f"Invalid brand file {path}: logo_path could not be resolved") from None
     if target == root or not target.is_relative_to(root):
         raise BrandError(
@@ -288,15 +356,13 @@ def _resolved_logo_path(yaml_dir: Path, value: str, path: Path) -> Path:
     return target
 
 
-def _load_logo(yaml_dir: Path, value: str, path: Path) -> str:
-    root = yaml_dir.resolve(strict=True)
-    _resolved_logo_path(yaml_dir, value, path)
+def _load_logo(dir_fd: int, value: str, path: Path) -> str:
     components = tuple(part for part in value.split("/") if part and part != ".")
-    data = _open_logo(components, root, path)
+    data = _walk_logo(dir_fd, components, path)
     return _validate_logo_pixels(data, path)
 
 
-def _open_logo(components: tuple[str, ...], root: Path, path: Path) -> bytes:
+def _walk_logo(dir_fd: int, components: tuple[str, ...], path: Path) -> bytes:
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
     file_flags = (
         os.O_RDONLY
@@ -304,54 +370,44 @@ def _open_logo(components: tuple[str, ...], root: Path, path: Path) -> bytes:
         | getattr(os, "O_CLOEXEC", 0)
         | getattr(os, "O_NOFOLLOW", 0)
     )
+    walked: list[int] = []
+    current = dir_fd
     try:
-        dir_fd = os.open(root, dir_flags)
-    except OSError as exc:
-        raise BrandError(
-            f"Invalid brand file {path}: logo_path: {exc.strerror or 'could not open directory'}"
-        ) from None
-    try:
-        walked: list[int] = []
-        current = dir_fd
-        try:
-            for component in components[:-1]:
-                try:
-                    walked_flags = dir_flags | getattr(os, "O_NOFOLLOW", 0)
-                    current = os.open(component, walked_flags, dir_fd=current)
-                except OSError as exc:
-                    reason = exc.strerror or "could not open path"
-                    raise BrandError(f"Invalid brand file {path}: logo_path: {reason}") from None
-                walked.append(current)
+        for component in components[:-1]:
             try:
-                logo_fd = os.open(components[-1], file_flags, dir_fd=current)
+                walked_flags = dir_flags | getattr(os, "O_NOFOLLOW", 0)
+                current = os.open(component, walked_flags, dir_fd=current)
             except OSError as exc:
-                raise BrandError(
-                    f"Invalid brand file {path}: logo_path: {exc.strerror or 'could not open file'}"
-                ) from None
-            try:
-                if not stat.S_ISREG(os.fstat(logo_fd).st_mode):
-                    raise BrandError(f"Invalid brand file {path}: logo_path: not a regular file")
-                return _read_logo_bytes(logo_fd, path)
-            finally:
-                os.close(logo_fd)
+                reason = exc.strerror or "could not open path"
+                raise BrandError(f"Invalid brand file {path}: logo_path: {reason}") from None
+            walked.append(current)
+        try:
+            logo_fd = os.open(components[-1], file_flags, dir_fd=current)
+        except OSError as exc:
+            reason = exc.strerror or "could not open file"
+            raise BrandError(f"Invalid brand file {path}: logo_path: {reason}") from None
+        try:
+            if not stat.S_ISREG(os.fstat(logo_fd).st_mode):
+                raise BrandError(f"Invalid brand file {path}: logo_path: not a regular file")
+            return _read_logo_bytes(logo_fd, path)
         finally:
-            for fd in walked:
-                os.close(fd)
+            os.close(logo_fd)
     finally:
-        os.close(dir_fd)
+        for fd in walked:
+            os.close(fd)
 
 
 def _read_logo_bytes(fd: int, path: Path) -> bytes:
     chunks: list[bytes] = []
     size = 0
-    while True:
-        chunk = os.read(fd, _READ_CHUNK)
+    while size <= MAX_LOGO_BYTES:
+        chunk = os.read(fd, MAX_LOGO_BYTES + 1 - size)
         if not chunk:
             break
         size += len(chunk)
-        if size > MAX_LOGO_BYTES:
-            raise BrandError(f"Invalid brand file {path}: logo_path exceeds the size limit")
         chunks.append(chunk)
+    if size > MAX_LOGO_BYTES:
+        raise BrandError(f"Invalid brand file {path}: logo_path exceeds the size limit")
     return b"".join(chunks)
 
 
@@ -362,6 +418,8 @@ def _validate_logo_pixels(data: bytes, path: Path) -> str:
         mime, fmt = "image/jpeg", "JPEG"
     else:
         raise BrandError(f"Invalid brand file {path}: logo_path is not a PNG or JPEG image")
+    if fmt == "PNG":
+        _validate_png_chunks(data, path)
     try:
         image = Image.open(io.BytesIO(data))
     except Exception:
@@ -388,12 +446,37 @@ def _validate_logo_pixels(data: bytes, path: Path) -> str:
     return f"data:{mime};base64,{base64.b64encode(encoded).decode('ascii')}"
 
 
+def _validate_png_chunks(data: bytes, path: Path) -> None:
+    offset = len(_PNG_SIGNATURE)
+    total = len(data)
+    while True:
+        if offset + 8 > total:
+            raise BrandError(f"Invalid brand file {path}: logo_path is not a complete PNG image")
+        length = int.from_bytes(data[offset : offset + 4], "big")
+        kind = data[offset + 4 : offset + 8]
+        if length > 0x7FFFFFFF or not all(65 <= byte <= 90 or 97 <= byte <= 122 for byte in kind):
+            raise BrandError(f"Invalid brand file {path}: logo_path is not a well-formed PNG image")
+        end = offset + 12 + length
+        if end > total:
+            raise BrandError(f"Invalid brand file {path}: logo_path is not a complete PNG image")
+        if kind == b"IEND":
+            if length != 0 or end != total:
+                raise BrandError(
+                    f"Invalid brand file {path}: logo_path is not a well-formed PNG image"
+                )
+            return
+        offset = end
+
+
 def _reencode(image: Image.Image, fmt: str) -> bytes:
     mode = image.mode
     if fmt == "JPEG" or mode == "CMYK":
         mode = "RGB"
     elif mode in ("P", "PA"):
         mode = "RGBA"
+    elif mode in ("RGB", "L") and "transparency" in image.info:
+        # Materialize the color key as alpha before the metadata strip drops it.
+        mode = "RGBA" if mode == "RGB" else "LA"
     clean = image.convert(mode)
     clean.info = {}  # the encoders copy metadata chunks from this mapping
     buffer = io.BytesIO()
