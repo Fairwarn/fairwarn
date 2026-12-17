@@ -16,15 +16,26 @@ _INDEX_NAME = "index.html"
 _REPORT_MODE = 0o600
 
 
-def write_report(destination: str, text: str) -> None:
+def write_report(destination: str, contents: str | bytes) -> None:
     if destination == "-":
-        sys.stdout.write(text)
+        if isinstance(contents, bytes):
+            stream = getattr(sys.stdout, "buffer", None)
+            if stream is None:
+                raise FairwarnError("PDF output requires a binary stdout stream")
+            stream.write(contents)
+            stream.flush()
+        else:
+            sys.stdout.write(contents)
         return
     path = Path(destination)
     fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=".fairwarn-", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
+        if isinstance(contents, bytes):
+            with os.fdopen(fd, "wb") as binary_file:
+                binary_file.write(contents)
+        else:
+            with os.fdopen(fd, "w", encoding="utf-8") as text_file:
+                text_file.write(contents)
         os.replace(temp_name, path)
     except BaseException:
         try:

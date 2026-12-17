@@ -1029,3 +1029,92 @@ def test_brand_fields_stay_out_of_ai_payloads_and_json(monkeypatch, capsys, tmp_
     saved_text = saved.read_text(encoding="utf-8")
     for secret in secrets:
         assert secret not in saved_text
+
+
+@pytest.mark.parametrize("command", ["scan", "diff"])
+def test_pdf_binary_stdout_and_threshold(command, monkeypatch, capsysbinary):
+    import fairwarn.cli as cli
+
+    def render(html, *, logo):
+        assert "@page" in html
+        assert logo is None
+        return b"%PDF-fixture\x00\xff"
+
+    monkeypatch.setattr(cli, "require_pdf_renderer", lambda: render)
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: mocked_scan_snapshot())
+    if command == "scan":
+        args = ["scan", "example.com"]
+    else:
+        args = ["diff", str(FIXTURES / "v0.1.1-before.json"), str(FIXTURES / "v0.1.1-after.json")]
+    assert main([*args, "--format", "pdf", "--output", "-", "--fail-on", "low"]) == 1
+    assert capsysbinary.readouterr().out == b"%PDF-fixture\x00\xff"
+
+
+@pytest.mark.parametrize("command", ["scan", "diff"])
+@pytest.mark.parametrize("protected", ["brand", "logo", "prices", "report"])
+def test_pdf_protects_local_inputs(command, protected, monkeypatch, tmp_path, capsys):
+    import fairwarn.cli as cli
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Scan, render or write ran despite an input collision")
+
+    monkeypatch.setattr(cli, "require_pdf_renderer", lambda: forbidden)
+    monkeypatch.setattr(cli, "collect_snapshot", forbidden)
+    monkeypatch.setattr(cli, "write_report", forbidden)
+    brand, logo = write_brand_files(tmp_path)
+    prices = tmp_path / "prices.yaml"
+    prices.write_text("currency: USD\npackages: {}\n", encoding="utf-8")
+    before = FIXTURES / "v0.1.1-before.json"
+    after = tmp_path / "after.json"
+    shutil.copyfile(FIXTURES / "v0.1.1-after.json", after)
+
+    destination = tmp_path / "alias.pdf"
+    source = {"brand": brand, "logo": logo, "prices": prices, "report": after}[protected]
+    destination.hardlink_to(source)
+    original = source.read_bytes()
+    args = (
+        ["scan", "http://example.com:80", "--baseline", str(after)]
+        if command == "scan"
+        else ["diff", str(before), str(after)]
+    )
+    args += ["--format", "pdf", "--brand", str(brand), "--prices", str(prices)]
+    assert main([*args, "--output", str(destination)]) == 2
+    assert "would overwrite input" in capsys.readouterr().err
+    assert source.read_bytes() == destination.read_bytes() == original
+
+
+def test_pdf_renders_ai_context_and_writes_outreach(monkeypatch, tmp_path):
+    import fairwarn.cli as cli
+    from fairwarn.ai import AiSettings, AiText
+
+    def render(html, *, logo):
+        assert "Review checkout exposure" in html
+        return b"%PDF-fixture"
+
+    def ai(settings, summary):
+        assert summary.outreach_requested
+        return AiText("Review checkout exposure", "Discuss the report this week.")
+
+    monkeypatch.setattr(cli, "require_pdf_renderer", lambda: render)
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: mocked_scan_snapshot())
+    monkeypatch.setattr(cli, "load_ai_settings", lambda *args: AiSettings("local", "model"))
+    monkeypatch.setattr(cli, "request_ai", ai)
+    pdf, outreach = tmp_path / "report.pdf", tmp_path / "draft.txt"
+    assert (
+        main(
+            [
+                "scan",
+                "example.com",
+                "--format",
+                "pdf",
+                "--ai",
+                "--output",
+                str(pdf),
+                "--outreach-output",
+                str(outreach),
+            ]
+        )
+        == 0
+    )
+    assert pdf.read_bytes() == b"%PDF-fixture"
+    assert "Discuss the report this week." in outreach.read_text(encoding="utf-8")

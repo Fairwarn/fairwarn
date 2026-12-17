@@ -370,3 +370,19 @@ def test_html_shows_incomplete_coverage_without_warnings():
     assert html.index("<code>missing-sri</code>") < html.index("<code>outdated-cms</code>")
     assert "missing-caa" not in html
     assert "Collection warnings" not in html
+
+
+def test_print_layout_keeps_links_and_escapes_attachment_markup():
+    html = render_html(
+        report(),
+        brand=brand(footer_text='<a rel="attachment" href="file:///private">Read</a>'),
+        ai_context='<img src="http://example.org/tracker">',
+        print_layout=True,
+    )
+    assert "@page" in html and 'content: counter(page) " / " counter(pages)' in html
+    assert 'aria-label="Toggle color theme"' not in html
+    assert 'href="https://example.org/reference"' in html
+    assert 'href="https://studio.example/a?' in html
+    assert 'src="data:image/png;base64,iVBORw0KGgo="' in html
+    assert 'rel="attachment"' not in html
+    assert "&lt;a rel=" in html and "&lt;img src=" in html

@@ -31,6 +31,7 @@ from fairwarn.outreach import write_outreach
 from fairwarn.pricing import build_quote, load_price_card, load_tracked_price_card
 from fairwarn.render.html_report import render_html
 from fairwarn.render.json_report import render_json
+from fairwarn.render.pdf_report import PdfRenderer, embedded_logo, require_pdf_renderer
 from fairwarn.report import breached, build_scan_report
 from fairwarn.report_input import load_report
 
@@ -45,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command")
     scan = commands.add_parser("scan", help="Scan a public website.")
     scan.add_argument("url")
-    scan.add_argument("--format", choices=("html", "json"), default="html")
+    scan.add_argument("--format", choices=("html", "json", "pdf"), default="html")
     scan.add_argument("--output")
     scan.add_argument("--prices", type=Path)
     scan.add_argument("--fail-on", choices=("low", "medium", "high"))
@@ -69,19 +70,19 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument(
         "--brand",
         type=Path,
-        help="Agency YAML with name, contact link, optional logo and footer for HTML output.",
+        help="Agency YAML with name, contact link, optional logo and footer for HTML or PDF.",
     )
     diff = commands.add_parser("diff", help="Compare two saved Fairwarn JSON reports.")
     diff.add_argument("before")
     diff.add_argument("after")
-    diff.add_argument("--format", choices=("html", "json"), default="html")
+    diff.add_argument("--format", choices=("html", "json", "pdf"), default="html")
     diff.add_argument("--output")
     diff.add_argument("--prices", type=Path)
     diff.add_argument("--fail-on", choices=("low", "medium", "high"))
     diff.add_argument(
         "--brand",
         type=Path,
-        help="Agency YAML with name, contact link, optional logo and footer for HTML output.",
+        help="Agency YAML with name, contact link, optional logo and footer for HTML or PDF.",
     )
     batch = commands.add_parser(
         "batch", help="Scan a list of public websites into one report directory."
@@ -120,8 +121,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _run_diff(args: argparse.Namespace) -> int:
+    pdf_renderer = require_pdf_renderer() if args.format == "pdf" else None
     if args.format == "json" and args.brand is not None:
-        raise FairwarnError("--brand requires --format html")
+        raise FairwarnError("--brand requires --format html or pdf")
     before_path, after_path = Path(args.before), Path(args.after)
     before, after = load_report(before_path), load_report(after_path)
     if before_path.resolve() == after_path.resolve() or (
@@ -136,13 +138,17 @@ def _run_diff(args: argparse.Namespace) -> int:
     current = replace(after, quote=quote, comparison=comparison)
     destination = _destination(args)
     _refuse_output_collision(destination, _input_paths(args, branded), branded)
-    write_report(destination, _render(args, current, brand=branded.profile if branded else None))
+    write_report(
+        destination,
+        _render(args, current, brand=branded.profile if branded else None, pdf=pdf_renderer),
+    )
     return int(breached(current.findings, args.fail_on))
 
 
 def _run_scan(args: argparse.Namespace) -> int:
+    pdf_renderer = require_pdf_renderer() if args.format == "pdf" else None
     if args.format == "json" and args.brand is not None:
-        raise FairwarnError("--brand requires --format html")
+        raise FairwarnError("--brand requires --format html or pdf")
     business_type = _validate_ai_flags(args)
     branded = load_brand_inputs(args.brand) if args.brand else None
     brand = branded.profile if branded else None
@@ -161,7 +167,7 @@ def _run_scan(args: argparse.Namespace) -> int:
         report = replace(report, comparison=comparison)
     outreach = _outreach_destination(args, destination, branded) if args.outreach_output else None
     ai_text = None
-    if args.ai and (args.format == "html" or outreach is not None):
+    if args.ai and (args.format != "json" or outreach is not None):
         try:
             settings = load_ai_settings(args.ai_base_url, args.ai_model)
             summary = build_ai_summary(report, business_type, outreach=outreach is not None)
@@ -169,7 +175,9 @@ def _run_scan(args: argparse.Namespace) -> int:
         except AiUnavailableError as exc:
             _warn(str(exc))
     context = ai_text.business_context if ai_text is not None else None
-    write_report(destination, _render(args, report, ai_context=context, brand=brand))
+    write_report(
+        destination, _render(args, report, ai_context=context, brand=brand, pdf=pdf_renderer)
+    )
     if outreach is not None and ai_text is not None and ai_text.outreach is not None:
         try:
             write_outreach(outreach, report, ai_text.outreach)
@@ -287,7 +295,7 @@ def _warn(message: str) -> None:
 def _destination(args: argparse.Namespace) -> str:
     if args.output is not None:
         return cast(str, args.output)
-    return "fairwarn-report.html" if args.format == "html" else "-"
+    return "-" if args.format == "json" else f"fairwarn-report.{args.format}"
 
 
 def _input_paths(
@@ -310,7 +318,12 @@ def _render(
     *,
     ai_context: str | None = None,
     brand: BrandProfile | None = None,
-) -> str:
+    pdf: PdfRenderer | None = None,
+) -> str | bytes:
+    if pdf is not None:
+        logo = embedded_logo(brand)
+        html = render_html(report, ai_context=ai_context, brand=brand, print_layout=True)
+        return pdf(html, logo=logo)
     if args.format == "html":
         return render_html(report, ai_context=ai_context, brand=brand)
     return render_json(report)

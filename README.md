@@ -134,14 +134,31 @@ file after the report is written. Use an unused path because Fairwarn refuses to
 replace an existing draft. Provider and draft failures warn on stderr and leave
 the report and its scan exit status available.
 
-## Brand an HTML report
+## Export a PDF
+
+Install the optional extra with `pip install 'fairwarn[pdf]'` and follow the
+[WeasyPrint native library instructions](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html#installation)
+for your platform.
+
+```bash
+fairwarn scan example.com --format pdf --brand studio.yaml --prices prices.yaml
+fairwarn diff before.json after.json --format pdf --output changed.pdf
+```
+
+Both commands default to `fairwarn-report.pdf`. Use `--output PATH` to choose a
+file or `--output -` to write PDF bytes to stdout. PDF rendering uses local fonts
+and the embedded brand logo. Contact and citation links remain clickable.
+If the extra or native libraries are missing, Fairwarn exits 2 with an install
+hint before reading inputs, collecting scan data, or creating an output file.
+
+## Brand an HTML or PDF report
 
 ```sh
 fairwarn scan https://example.com --brand studio.yaml
 fairwarn diff before.json after.json --brand studio.yaml --output changed.html
 ```
 
-`--brand` works on HTML output only; `--format json --brand` exits 2 before any
+`--brand` works with HTML and PDF output. Using `--format json --brand` exits 2 before any
 scan or file is read. The brand file is a flat UTF-8 YAML mapping:
 
 ```yaml

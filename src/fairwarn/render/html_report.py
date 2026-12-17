@@ -25,7 +25,11 @@ def _safe_citation(url: str) -> bool:
 
 
 def render_html(
-    report: ScanReport, *, ai_context: str | None = None, brand: BrandProfile | None = None
+    report: ScanReport,
+    *,
+    ai_context: str | None = None,
+    brand: BrandProfile | None = None,
+    print_layout: bool = False,
 ) -> str:
     template = (
         files("fairwarn.render.templates").joinpath("report.html.j2").read_text(encoding="utf-8")
@@ -104,6 +108,7 @@ def render_html(
         report=report,
         ai_context=ai_context,
         brand=brand,
+        print_layout=print_layout,
         findings=findings,
         counts=counts,
         takeaway=takeaway,
