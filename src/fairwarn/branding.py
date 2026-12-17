@@ -40,6 +40,7 @@ _LOCAL_PART = re.compile(r"[0-9A-Za-z_+-]+", re.ASCII)
 _SCHEME_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:", re.ASCII)
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_APNG_CHUNKS = frozenset((b"acTL", b"fcTL", b"fdAT"))
 _JPEG_SOI = b"\xff\xd8"
 _READ_CHUNK = 65536
 _DEFAULT_CTA = "Contact agency"
@@ -475,6 +476,8 @@ def _validate_png_chunks(data: bytes, path: Path) -> None:
         checksum = zlib.crc32(kind + data[offset + 8 : offset + 8 + length]) & 0xFFFFFFFF
         if stored != checksum.to_bytes(4, "big"):
             raise BrandError(f"Invalid brand file {path}: logo_path fails the PNG chunk checksum")
+        if kind in _APNG_CHUNKS:
+            raise BrandError(f"Invalid brand file {path}: logo_path must be a single-frame image")
         if kind == b"IEND":
             if length != 0 or end != total:
                 raise BrandError(

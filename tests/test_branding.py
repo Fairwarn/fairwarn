@@ -39,7 +39,7 @@ def flip_chunk_crc(body: bytearray, target: bytes) -> bytearray:
     while offset + 8 <= len(body):
         length = int.from_bytes(body[offset : offset + 4], "big")
         if bytes(body[offset + 4 : offset + 8]) == target:
-            body[offset + 8] ^= 0xFF
+            body[offset + 8 + length] ^= 0xFF  # the stored checksum, payload left intact
             return body
         offset += 12 + length
     raise AssertionError(f"no {target} chunk to corrupt")
@@ -379,6 +379,34 @@ def test_animated_png_rejected(tmp_path):
     buffer = io.BytesIO()
     frame.save(buffer, format="PNG", save_all=True, append_images=[frame])
     write_logo(tmp_path, buffer.getvalue())
+    expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: logo.png\n"), "single-frame")
+
+
+def test_valid_single_frame_apng_rejected(tmp_path):
+    # A well-formed still APNG: acTL plus the frame control that makes the
+    # default image the animation's only frame, so Pillow reports one frame.
+    def apng_chunk(data: bytes) -> bytes:
+        return len(data[4:]).to_bytes(4, "big") + data + zlib.crc32(data).to_bytes(4, "big")
+
+    actl = b"acTL" + (1).to_bytes(4, "big") + (0).to_bytes(4, "big")
+    fctl = (
+        b"fcTL"
+        + (0).to_bytes(4, "big")  # sequence
+        + (64).to_bytes(4, "big")
+        + (64).to_bytes(4, "big")  # frame size
+        + (0).to_bytes(4, "big")
+        + (0).to_bytes(4, "big")  # frame offset
+        + (1).to_bytes(2, "big")
+        + (1).to_bytes(2, "big")  # delay
+        + b"\x00\x00"  # dispose none, blend source
+    )
+    insert = len(b"\x89PNG\r\n\x1a\n") + 12 + 13  # after the IHDR chunk, before IDAT
+    body = bytearray(png_bytes((64, 64)))
+    body[insert:insert] = apng_chunk(actl) + apng_chunk(fctl)
+    probe = Image.open(io.BytesIO(bytes(body)))
+    probe.load()
+    assert probe.format == "PNG" and probe.n_frames == 1 and probe.is_animated is False
+    write_logo(tmp_path, bytes(body))
     expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: logo.png\n"), "single-frame")
 
 
