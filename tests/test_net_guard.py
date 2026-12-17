@@ -2,6 +2,7 @@ import socket
 
 import pytest
 
+from fairwarn.collector import net_guard
 from fairwarn.collector.net_guard import (
     extract_apex_domain,
     normalize_target_url,
@@ -107,3 +108,45 @@ def test_http_default_port_does_not_carry_to_https():
 )
 def test_apex_uses_icann_suffixes_and_institutional_www_parent(host, apex):
     assert extract_apex_domain(host) == apex
+
+
+def test_resolver_failures_carry_typed_breaker_codes() -> None:
+    import socket as socket_module
+
+    from fairwarn.errors import ScanNetworkError
+
+    def unknown(host, port, family, socktype):
+        raise socket_module.gaierror(socket_module.EAI_NONAME, "Name or service not known")
+
+    with pytest.raises(ScanNetworkError) as raised:
+        resolve_and_validate_public_ips("missing.example", 443, resolver=unknown)
+    assert raised.value.failure_code == "dns_no_address"
+
+    def servfail(host, port, family, socktype):
+        raise socket_module.gaierror(socket_module.EAI_AGAIN, "Temporary failure")
+
+    with pytest.raises(ScanNetworkError) as raised:
+        resolve_and_validate_public_ips("flaky.example", 443, resolver=servfail)
+    assert raised.value.failure_code == "dns_failure"
+
+    def empty(host, port, family, socktype):
+        return []
+
+    with pytest.raises(ScanNetworkError) as raised:
+        resolve_and_validate_public_ips("empty.example", 443, resolver=empty)
+    assert raised.value.failure_code == "dns_no_address"
+
+
+def test_resolver_timeout_is_classified_dns_timeout(monkeypatch) -> None:
+    import time as time_module
+
+    from fairwarn.errors import ScanNetworkError
+
+    def slow(host, port, family, socktype):
+        time_module.sleep(0.3)
+        return [(socket.AF_INET, socktype, 0, "", ("8.8.8.8", port))]
+
+    monkeypatch.setattr("fairwarn.collector.net_guard.socket.getaddrinfo", slow)
+    with pytest.raises(ScanNetworkError) as raised:
+        net_guard._resolve_with_timeout("slow.example", 443, 0.05)
+    assert raised.value.failure_code == "dns_timeout"

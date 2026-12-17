@@ -1,3 +1,6 @@
+from fairwarn.models import NetworkFailure
+
+
 class FairwarnError(Exception):
     pass
 
@@ -11,7 +14,9 @@ class SsrfBlockedError(FairwarnError):
 
 
 class ScanNetworkError(FairwarnError):
-    pass
+    def __init__(self, message: str, *, failure_code: NetworkFailure | None = None) -> None:
+        super().__init__(message)
+        self.failure_code = failure_code
 
 
 class ScanDeadlineError(FairwarnError):

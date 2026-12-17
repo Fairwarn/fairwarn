@@ -76,6 +76,10 @@ def registrable_domain(host: str) -> str | None:
 
 
 DnsAnswerState = Literal["answer", "nodata", "nxdomain", "error", "alias"]
+NetworkFailure = Literal[
+    "dns_timeout", "dns_no_address", "dns_failure", "connect_timeout", "connect_failure"
+]
+FileIdentity = tuple[int, int]  # st_dev, st_ino
 
 
 @dataclass(frozen=True)
@@ -103,6 +107,7 @@ class TlsInfo:
     error: str | None
     verify_code: int | None = None
     verify_reason: str | None = None
+    failure_code: NetworkFailure | None = None
 
 
 @dataclass(frozen=True)
@@ -123,6 +128,7 @@ class HttpResult:
     body_truncated: bool
     hops: tuple[HttpHop, ...]
     error: str | None
+    failure_code: NetworkFailure | None = None
 
     @property
     def is_assessable(self) -> bool:

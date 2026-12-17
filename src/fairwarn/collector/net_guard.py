@@ -1,16 +1,22 @@
+from __future__ import annotations
+
 import re
 import socket
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from ipaddress import IPv6Address, ip_address
 from threading import Thread
-from typing import cast
+from time import monotonic
+from typing import TYPE_CHECKING, cast
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from fairwarn.config import ALLOWED_PORTS, DNS_TIMEOUT_SECONDS
 from fairwarn.errors import ScanInputError, ScanNetworkError, SsrfBlockedError
-from fairwarn.models import HOST_LABEL, ICANN_SUFFIXES
+from fairwarn.models import HOST_LABEL, ICANN_SUFFIXES, NetworkFailure
 from fairwarn.models import registrable_domain as registrable_domain
+
+if TYPE_CHECKING:
+    from fairwarn.collector.pacing import CollectionPacer
 
 _URL_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE | re.ASCII)
 
@@ -121,18 +127,39 @@ def resolve_and_validate_public_ips(
     try:
         addresses = resolver(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
     except OSError as exc:
-        raise ScanNetworkError(f"Could not resolve {host}: {exc}") from exc
+        unknown_name = isinstance(exc, socket.gaierror) and exc.errno == socket.EAI_NONAME
+        code: NetworkFailure = "dns_no_address" if unknown_name else "dns_failure"
+        raise ScanNetworkError(f"Could not resolve {host}: {exc}", failure_code=code) from exc
     if not addresses:
-        raise ScanNetworkError(f"No addresses found for {host}")
+        raise ScanNetworkError(f"No addresses found for {host}", failure_code="dns_no_address")
     return tuple(dict.fromkeys(_public_ip(cast(str, result[4][0])) for result in addresses))
 
 
-def _resolve_with_timeout(host: str, port: int, timeout: float) -> tuple[str, ...]:
+def _resolve_with_timeout(
+    host: str,
+    port: int,
+    timeout: float,
+    *,
+    clock: Callable[[], float] = monotonic,
+    pacer: CollectionPacer | None = None,
+) -> tuple[str, ...]:
+    deadline = clock() + min(timeout, DNS_TIMEOUT_SECONDS)
+
+    def lookup() -> tuple[str, ...]:
+        return resolve_and_validate_public_ips(host, port, resolver=socket.getaddrinfo)
+
+    if pacer is not None:
+        try:
+            return pacer.resolve(host, lookup, deadline)
+        except TimeoutError as exc:
+            raise ScanNetworkError(
+                f"Address lookup timed out for {host}", failure_code="dns_timeout"
+            ) from exc
     result: Future[tuple[str, ...]] = Future()
 
     def resolve() -> None:
         try:
-            ips = resolve_and_validate_public_ips(host, port, resolver=socket.getaddrinfo)
+            ips = lookup()
         except Exception as exc:
             result.set_exception(exc)
         else:
@@ -141,9 +168,11 @@ def _resolve_with_timeout(host: str, port: int, timeout: float) -> tuple[str, ..
     # The system resolver cannot be interrupted and never opens an HTTP or TLS connection.
     Thread(target=resolve, daemon=True).start()
     try:
-        return result.result(timeout=min(timeout, DNS_TIMEOUT_SECONDS))
+        return result.result(timeout=max(0.0, deadline - clock()))
     except TimeoutError as exc:
-        raise ScanNetworkError(f"Address lookup timed out for {host}") from exc
+        raise ScanNetworkError(
+            f"Address lookup timed out for {host}", failure_code="dns_timeout"
+        ) from exc
 
 
 def _connect_public_ip(validated_ip: str, port: int, timeout: float) -> socket.socket:
