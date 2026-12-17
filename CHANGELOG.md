@@ -6,6 +6,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-18
+
+### Fixed
+
+- `fairwarn batch` no longer marks clean scans `incomplete` on routine conditional skips (`cms_version_unassessed`, `header_absent`), and now fills the batch `index.html` Reason column on genuinely incomplete rows. (#16)
+- HTML reports now display neutral check names under "Checks that could not be assessed" instead of positive failure titles. (#16)
+- `missing-sri` deduplicates query-stripped resource URLs before capping at 3 evidence lines and appends an overflow count when additional third-party resources lack integrity attributes. (#16)
+- Truncated-body page checks now mark truncated protocol-relative `//` URLs unclassifiable, note partial-body sampling on truncated findings, and clarify `truncated_body` skip explanations. (#16)
+- `missing-dnssec` copy now states that the registrable domain is derived using the Public Suffix List, and `Referrer-Policy` evaluates the last recognized policy token across comma-separated and repeated headers. (#16)
+
 ## [0.3.0] - 2026-12-17
 
 ### Added
