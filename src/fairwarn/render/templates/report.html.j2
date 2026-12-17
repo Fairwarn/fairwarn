@@ -346,6 +346,7 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
   {% if report.comparison %}
   <section aria-labelledby="comparison-title">
     <h2 id="comparison-title">What changed</h2>
+    {% if report.comparison.entries %}
     <div class="comparison-frame">
       <table aria-labelledby="comparison-title">
         <thead>
@@ -367,12 +368,16 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
         </tbody>
       </table>
     </div>
+    {% else %}
+    <p>No changes between scans.</p>
+    {% endif %}
   </section>
   {% endif %}
 
   {% if report.quote is not none %}
   <section aria-labelledby="quote-title">
     <h2 id="quote-title">Fix package quote</h2>
+    {% if report.quote.items %}
     <div class="quote-frame">
       <table aria-labelledby="quote-title">
         <thead>
@@ -394,6 +399,9 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
     </div>
     {% if report.quote.has_unpriced %}
     <p class="quote-note">Packages quoted on request are excluded from the subtotal.</p>
+    {% endif %}
+    {% else %}
+    <p>No fix packages to quote.</p>
     {% endif %}
   </section>
   {% endif %}

@@ -4,10 +4,19 @@ from html.parser import HTMLParser
 from urllib.parse import parse_qsl, urlsplit
 
 from fairwarn.checks import demote_absence_claims, homepage_issue, make_finding
-from fairwarn.models import CheckAssessment, PassiveSnapshot
+from fairwarn.models import CheckAssessment, CheckMeta, Finding, HttpResult, PassiveSnapshot
 
 _CMS_RE = re.compile(r"wordpress|drupal|joomla", re.IGNORECASE)
 _VERSION_RE = re.compile(r"\d+\.\d+")
+_FETCHABLE_LINK_RELS = {
+    "stylesheet",
+    "icon",
+    "apple-touch-icon",
+    "preload",
+    "prefetch",
+    "manifest",
+    "modulepreload",
+}
 PAGE_CHECK_IDS = ("mixed-content-static", "cms-version-exposure")
 _WP_ASSET_RE = re.compile(
     r"(?:^|/)wp-includes/(?:css/.+\.css|js/(?:dist/.+|wp-[^/]+|"
@@ -22,10 +31,10 @@ _WP_VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
 class _PageParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.refs: list[tuple[str, str]] = []
+        self.refs: list[tuple[str, str, bool]] = []
         self.generators: list[str] = []
 
-    def handle_starttag(self, tag, attrs):
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = {name.casefold(): value or "" for name, value in attrs}
         if tag == "meta":
             if attributes.get("name", "").strip().casefold() == "generator" and attributes.get(
@@ -34,12 +43,15 @@ class _PageParser(HTMLParser):
                 self.generators.append(attributes["content"])
         elif tag == "link":
             if attributes.get("href"):
-                self.refs.append((tag, attributes["href"]))
+                rels = attributes.get("rel", "").casefold().split()
+                self.refs.append(
+                    (tag, attributes["href"], bool(_FETCHABLE_LINK_RELS.intersection(rels)))
+                )
         elif tag in ("script", "img", "iframe") and attributes.get("src"):
-            self.refs.append((tag, attributes["src"]))
+            self.refs.append((tag, attributes["src"], True))
 
 
-def parse_homepage(response) -> _PageParser | None:
+def parse_homepage(response: HttpResult) -> _PageParser | None:
     """Parse the homepage body once; None marks a parse failure."""
     parser = _PageParser()
     try:
@@ -50,7 +62,7 @@ def parse_homepage(response) -> _PageParser | None:
     return parser
 
 
-def check_page(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
+def check_page(snapshot: PassiveSnapshot, catalog: Mapping[str, CheckMeta]) -> list[Finding]:
     response = snapshot.homepage_response
     if response is None or not response.body_text:
         return []
@@ -63,8 +75,8 @@ def check_page(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
     if urlsplit(response.final_url or "").scheme == "https":
         mixed = [
             f"{tag}: {url}"
-            for tag, url in parser.refs
-            if url.strip().casefold().startswith("http://")
+            for tag, url, fetchable in parser.refs
+            if fetchable and url.strip().casefold().startswith("http://")
         ]
         if mixed:
             findings.append(
@@ -76,7 +88,7 @@ def check_page(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
         for content in parser.generators
         if _CMS_RE.search(content) and _VERSION_RE.search(content)
     ]
-    exposed += [f"{tag}: {url}" for tag, url in parser.refs if is_versioned_wp_asset(url)]
+    exposed += [f"{tag}: {url}" for tag, url, _ in parser.refs if is_versioned_wp_asset(url)]
     if exposed:
         findings.append(make_finding(catalog["cms-version-exposure"], "likely", "\n".join(exposed)))
     return findings

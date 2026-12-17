@@ -38,6 +38,8 @@ dev = [
     "ruff==0.17.7",
     "build==1.6.1",
     "hatchling==1.33.0",
+    "mypy==2.5.0",
+    "types-PyYAML==6.0.12.20261216",
 ]
 
 [project.scripts]
@@ -56,6 +58,10 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 
 from fairwarn.checks import demote_absence_claims, homepage_issue, make_finding
 from fairwarn.config import HSTS_MIN_MAX_AGE
-from fairwarn.models import CheckAssessment, HttpResult, PassiveSnapshot
+from fairwarn.models import CheckAssessment, CheckMeta, Finding, HttpResult, PassiveSnapshot
 
 _MAX_AGE_RE = re.compile(r"max-age\s*=\s*(\d+)", re.IGNORECASE)
 _ABSENT = "(absent)"
@@ -17,7 +17,7 @@ HEADER_CHECK_IDS = (
 )
 
 
-def check_headers(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
+def check_headers(snapshot: PassiveSnapshot, catalog: Mapping[str, CheckMeta]) -> list[Finding]:
     response = snapshot.homepage_response
     if response is None:
         return []

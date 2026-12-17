@@ -1,8 +1,10 @@
 import re
 import socket
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from ipaddress import IPv6Address, ip_address
 from threading import Thread
+from typing import cast
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from publicsuffixlist import PublicSuffixList
@@ -103,8 +105,13 @@ def normalize_target_url(raw: str) -> tuple[str, str, str | None]:
     return _request_url(parts._replace(scheme="https"), target), host, extract_apex_domain(host)
 
 
+_AddressInfo = tuple[int, int, int, str, tuple[object, ...]]
+
+
 def resolve_and_validate_public_ips(
-    host: str, port: int, resolver=socket.getaddrinfo
+    host: str,
+    port: int,
+    resolver: Callable[[str, int, int, int], Sequence[_AddressInfo]] = socket.getaddrinfo,
 ) -> tuple[str, ...]:
     _validate_port(port)
     try:
@@ -119,7 +126,7 @@ def resolve_and_validate_public_ips(
         raise ScanNetworkError(f"Could not resolve {host}: {exc}") from exc
     if not addresses:
         raise ScanNetworkError(f"No addresses found for {host}")
-    return tuple(dict.fromkeys(_public_ip(result[4][0]) for result in addresses))
+    return tuple(dict.fromkeys(_public_ip(cast(str, result[4][0])) for result in addresses))
 
 
 def _resolve_with_timeout(host: str, port: int, timeout: float) -> tuple[str, ...]:

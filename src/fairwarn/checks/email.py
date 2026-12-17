@@ -2,7 +2,7 @@ import re
 from collections.abc import Mapping
 
 from fairwarn.checks import make_finding
-from fairwarn.models import CheckAssessment, PassiveSnapshot
+from fairwarn.models import CheckAssessment, CheckMeta, Finding, PassiveSnapshot
 
 _SPF_RE = re.compile(r"v=spf1(?:\s|$)", re.IGNORECASE)
 _DMARC_RE = re.compile(r"v=DMARC1(?=$|[;\s])", re.IGNORECASE)
@@ -12,7 +12,7 @@ SPF_CHECK_IDS = ("missing-spf", "invalid-spf")
 DMARC_CHECK_IDS = ("missing-dmarc", "weak-dmarc")
 
 
-def check_email(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
+def check_email(snapshot: PassiveSnapshot, catalog: Mapping[str, CheckMeta]) -> list[Finding]:
     if snapshot.apex_domain is None:
         return []
     errors = dict(snapshot.dns.errors)

@@ -7,7 +7,7 @@ import stat
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import get_args
+from typing import cast, get_args
 
 from fairwarn.collector.net_guard import normalize_target_url
 from fairwarn.comparison import landing_key
@@ -16,8 +16,11 @@ from fairwarn.errors import ReportInputError, ScanInputError, SsrfBlockedError
 from fairwarn.models import (
     ASSESSMENT_STATUSES,
     COVERAGE_REASONS,
+    AssessmentStatus,
     CheckAssessment,
     Citation,
+    Confidence,
+    CoverageReason,
     Finding,
     QuoteItem,
     QuoteSummary,
@@ -46,7 +49,7 @@ class _ForbiddenConstant(ValueError):
     pass
 
 
-def _object_pairs(pairs: list[tuple[str, object]]) -> dict:
+def _object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
     seen = {}
     for key, value in pairs:
         if key in seen:
@@ -75,7 +78,7 @@ def load_report(path: Path) -> ScanReport:
     return _validate(data, label)
 
 
-def _decode_file(path: Path, label: str) -> dict:
+def _decode_file(path: Path, label: str) -> dict[str, object]:
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(path, flags)
@@ -119,7 +122,7 @@ def _decode_file(path: Path, label: str) -> dict:
     return data
 
 
-def _field(data: dict, key: str, label: str) -> object:
+def _field(data: dict[str, object], key: str, label: str) -> object:
     if key not in data:
         raise ReportInputError(f"{label}: missing {key}")
     return data[key]
@@ -208,8 +211,8 @@ def _finding(raw: object, label: str) -> Finding:
         finding_id,
         _prose(_field(raw, "title", label), "title", label),
         _prose(_field(raw, "category", label), "category", label),
-        severity,
-        confidence,
+        cast(Severity, severity),
+        cast(Confidence, confidence),
         _prose(_field(raw, "whats_wrong", label), "whats_wrong", label),
         _prose(_field(raw, "what_could_happen", label), "what_could_happen", label),
         _prose(_field(raw, "fix_effort", label), "fix_effort", label),
@@ -290,11 +293,13 @@ def _coverage(raw: object, label: str) -> dict[str, CheckAssessment]:
             raise ReportInputError(f"{entry_label}: an assessed entry must have a null reason")
         if status != "assessed" and reason is None:
             raise ReportInputError(f"{entry_label}: a skipped or error entry needs a reason")
-        coverage[check_id] = CheckAssessment(revision, status, reason)
+        coverage[check_id] = CheckAssessment(
+            revision, cast(AssessmentStatus, status), cast(CoverageReason | None, reason)
+        )
     return {check_id: coverage[check_id] for check_id in sorted(coverage)}
 
 
-def _validate(data: dict, label: str) -> ScanReport:
+def _validate(data: dict[str, object], label: str) -> ScanReport:
     version = _scalar(_field(data, "fairwarn_version", label), "fairwarn_version", label)
     if not version:
         raise ReportInputError(f"{label}: fairwarn_version must not be empty")

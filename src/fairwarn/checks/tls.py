@@ -3,7 +3,14 @@ from urllib.parse import urlsplit
 
 from fairwarn.checks import fetch_issue, make_finding
 from fairwarn.config import CERT_EXPIRY_WARN_DAYS
-from fairwarn.models import CheckAssessment, PassiveSnapshot, TlsInfo, sanitize_evidence
+from fairwarn.models import (
+    CheckAssessment,
+    CheckMeta,
+    Finding,
+    PassiveSnapshot,
+    TlsInfo,
+    sanitize_evidence,
+)
 
 # Same text the collector prefixes to TLS errors after a failed certificate verification.
 _CERT_ERROR_PREFIX = "Certificate verification failed:"
@@ -12,24 +19,23 @@ _VERSION_ALERT_TEXTS = ("protocol version", "unsupported protocol")
 _WEAK_PROTOCOLS = frozenset({"SSLv3", "TLSv1", "TLSv1.1"})
 
 
-def check_tls(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
+def check_tls(snapshot: PassiveSnapshot, catalog: Mapping[str, CheckMeta]) -> list[Finding]:
     findings = []
     https = snapshot.https
     probe = snapshot.http_probe
-    probe_ok = probe is not None and probe.is_assessable and probe.final_url is not None
-
-    if _https_transport_failed(snapshot) and probe_ok:
-        evidence = (
-            f"HTTPS GET {https.requested_url} failed: {https.error}\n"
-            f"HTTP GET succeeded with status {probe.status_code}"
-        )
-        findings.append(make_finding(catalog["https-unavailable"], "confirmed", evidence))
-    if probe_ok and urlsplit(probe.final_url).scheme == "http":
-        evidence = (
-            f"{probe.requested_url} ended at {probe.final_url} with status "
-            f"{probe.status_code} (no redirect to HTTPS)"
-        )
-        findings.append(make_finding(catalog["http-no-https-redirect"], "confirmed", evidence))
+    if probe is not None and probe.is_assessable and probe.final_url is not None:
+        if _https_transport_failed(snapshot):
+            evidence = (
+                f"HTTPS GET {https.requested_url} failed: {https.error}\n"
+                f"HTTP GET succeeded with status {probe.status_code}"
+            )
+            findings.append(make_finding(catalog["https-unavailable"], "confirmed", evidence))
+        if urlsplit(probe.final_url).scheme == "http":
+            evidence = (
+                f"{probe.requested_url} ended at {probe.final_url} with status "
+                f"{probe.status_code} (no redirect to HTTPS)"
+            )
+            findings.append(make_finding(catalog["http-no-https-redirect"], "confirmed", evidence))
 
     tls = snapshot.tls
     if tls is None:

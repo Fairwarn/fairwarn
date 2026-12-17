@@ -5,13 +5,13 @@ from email.utils import parsedate_to_datetime
 
 from fairwarn.checks import demote_absence_claims, homepage_issue, make_finding
 from fairwarn.checks.headers import header_values
-from fairwarn.models import CheckAssessment, PassiveSnapshot
+from fairwarn.models import CheckAssessment, CheckMeta, Finding, PassiveSnapshot
 
 _VERSION_RE = re.compile(r"\d+\.\d+")
 LEAK_CHECK_IDS = ("header-version-leak", "insecure-cookie-flags")
 
 
-def check_leaks(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
+def check_leaks(snapshot: PassiveSnapshot, catalog: Mapping[str, CheckMeta]) -> list[Finding]:
     response = snapshot.homepage_response
     if response is None:
         return []
