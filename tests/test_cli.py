@@ -671,3 +671,173 @@ def test_required_report_write_precedes_draft(monkeypatch, capsys, tmp_path, rep
     else:
         assert code == 0 and "outreach draft could not be written" in diagnostic
         assert "Context" in path.read_text()
+
+
+def write_brand_files(tmp_path, *, logo=True, contact=True):
+    import io
+
+    from PIL import Image
+
+    lines = ["name: Studio Nome"]
+    if contact:
+        lines += ["contact_url: https://studio.example/contact", "cta_label: Talk to us"]
+    logo_path = None
+    if logo:
+        buffer = io.BytesIO()
+        Image.new("RGB", (120, 40), (10, 20, 30)).save(buffer, format="PNG")
+        logo_path = tmp_path / "logo.png"
+        logo_path.write_bytes(buffer.getvalue())
+        lines.append("logo_path: logo.png")
+    lines.append("footer_text: Made in Porto")
+    brand_path = tmp_path / "studio.yaml"
+    brand_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return brand_path, logo_path
+
+
+def test_brand_with_json_exits_two_before_collection(monkeypatch, capsys, tmp_path):
+    import fairwarn.cli as cli
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("--brand with JSON reached file loading or collection")
+
+    monkeypatch.setattr(cli, "collect_snapshot", forbidden)
+    monkeypatch.setattr(cli, "load_report", forbidden)
+    brand_path, _ = write_brand_files(tmp_path)
+    assert main(["scan", "example.com", "--format", "json", "--brand", str(brand_path)]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out and captured.err.startswith("fairwarn: ")
+    assert (
+        main(
+            [
+                "diff",
+                str(FIXTURES / "v0.1.1-before.json"),
+                str(FIXTURES / "v0.1.1-after.json"),
+                "--format",
+                "json",
+                "--brand",
+                str(brand_path),
+            ]
+        )
+        == 2
+    )
+    captured = capsys.readouterr()
+    assert not captured.out and captured.err.startswith("fairwarn: ")
+
+
+def test_branded_scan_renders_agency_and_json_stays_clean(monkeypatch, capsys, tmp_path):
+    import fairwarn.cli as cli
+
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: mocked_scan_snapshot())
+    brand_path, _ = write_brand_files(tmp_path)
+    report_path = tmp_path / "report.html"
+    assert (
+        main(
+            [
+                "scan",
+                "http://example.com:80",
+                "--brand",
+                str(brand_path),
+                "--output",
+                str(report_path),
+            ]
+        )
+        == 0
+    )
+    html = report_path.read_text(encoding="utf-8")
+    assert "Studio Nome" in html
+    assert 'rel="noopener noreferrer"' in html
+    assert "data:image/png;base64," in html
+    assert "img-src data:;" in html
+    saved = tmp_path / "report.json"
+    assert main(["scan", "http://example.com:80", "--format", "json", "--output", str(saved)]) == 0
+    assert "Studio Nome" not in saved.read_text(encoding="utf-8")
+
+
+def test_scan_invalid_brand_exits_two_before_collection(monkeypatch, capsys, tmp_path):
+    import fairwarn.cli as cli
+
+    def forbidden(url):
+        pytest.fail("invalid brand reached collection")
+
+    monkeypatch.setattr(cli, "collect_snapshot", forbidden)
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("name: Studio Nome\ncontact_url: javascript:alert(1)\n", encoding="utf-8")
+    assert main(["scan", "http://example.com:80", "--brand", str(bad)]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out and "contact_url" in captured.err
+
+
+def test_scan_refuses_output_colliding_with_brand_inputs(monkeypatch, capsys, tmp_path):
+    import fairwarn.cli as cli
+
+    def forbidden(url):
+        pytest.fail("collision check must precede collection")
+
+    monkeypatch.setattr(cli, "collect_snapshot", forbidden)
+    brand_path, logo_path = write_brand_files(tmp_path)
+    for target in (brand_path, logo_path):
+        assert (
+            main(
+                [
+                    "scan",
+                    "http://example.com:80",
+                    "--brand",
+                    str(brand_path),
+                    "--output",
+                    str(target),
+                ]
+            )
+            == 2
+        )
+        assert "would overwrite input" in capsys.readouterr().err
+
+
+def test_branded_diff_renders_agency(tmp_path):
+    brand_path, _ = write_brand_files(tmp_path)
+    assert (
+        main(
+            [
+                "diff",
+                str(FIXTURES / "v0.1.1-before.json"),
+                str(FIXTURES / "v0.1.1-after.json"),
+                "--brand",
+                str(brand_path),
+                "--output",
+                str(tmp_path / "changed.html"),
+            ]
+        )
+        == 0
+    )
+    html = (tmp_path / "changed.html").read_text(encoding="utf-8")
+    assert "Studio Nome" in html and 'rel="noopener noreferrer"' in html
+
+
+def test_scan_brand_and_prices_coexist(monkeypatch, tmp_path):
+    import fairwarn.cli as cli
+
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: mocked_scan_snapshot())
+    brand_path, _ = write_brand_files(tmp_path)
+    prices = tmp_path / "prices.yaml"
+    prices.write_text(
+        "currency: USD\npackages:\n  security-headers:\n"
+        "    name: Headers\n    summary: Add the missing headers\n    price: '150.00'\n",
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.html"
+    assert (
+        main(
+            [
+                "scan",
+                "http://example.com:80",
+                "--prices",
+                str(prices),
+                "--brand",
+                str(brand_path),
+                "--output",
+                str(report_path),
+            ]
+        )
+        == 0
+    )
+    html = report_path.read_text(encoding="utf-8")
+    assert "Studio Nome" in html and "Fix package quote" in html and "150.00" in html

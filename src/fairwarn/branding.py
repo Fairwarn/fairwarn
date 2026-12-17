@@ -1,0 +1,404 @@
+"""Load and validate agency branding for HTML reports."""
+
+import base64
+import io
+import ipaddress
+import os
+import re
+import stat
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+from typing import NamedTuple
+from urllib.parse import unquote, urlsplit
+
+import yaml
+from PIL import Image, ImageFile
+from yaml.events import AliasEvent
+
+from fairwarn.config import (
+    MAX_BRAND_BYTES,
+    MAX_BRAND_NAME_CHARS,
+    MAX_CONTACT_URL_CHARS,
+    MAX_CTA_LABEL_CHARS,
+    MAX_FOOTER_CHARS,
+    MAX_LOGO_BYTES,
+    MAX_LOGO_DIMENSION,
+    MAX_LOGO_PATH_CHARS,
+    MAX_LOGO_PIXELS,
+)
+from fairwarn.errors import BrandError
+
+# Truncated rasters must fail the full decode instead of filling in missing data.
+ImageFile.LOAD_TRUNCATED_IMAGES = False
+
+_FIELDS = frozenset({"name", "contact_url", "cta_label", "logo_path", "footer_text"})
+_BIDI = frozenset((0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)))
+_LABEL = re.compile(r"[0-9A-Za-z](?:[0-9A-Za-z-]{0,61}[0-9A-Za-z])?", re.ASCII)
+_LOCAL_PART = re.compile(r"[0-9A-Za-z_+-]+", re.ASCII)
+_SCHEME_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:", re.ASCII)
+_BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_JPEG_SOI = b"\xff\xd8"
+_READ_CHUNK = 65536
+_DEFAULT_CTA = "Contact agency"
+
+
+class _FlatLoader(yaml.SafeLoader):
+    """SafeLoader that only accepts anchor-free core-schema YAML."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(AliasEvent):
+            raise yaml.YAMLError("aliases are not allowed")
+        if self.peek_event().anchor is not None:
+            raise yaml.YAMLError("anchors are not allowed")
+        node = super().compose_node(parent, index)
+        if not node.tag.startswith("tag:yaml.org,2002:"):
+            raise yaml.YAMLError("custom tags are not allowed")
+        return node
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                raise yaml.YAMLError("merge keys are not allowed")
+            key = key_node.value
+            if key in seen:
+                raise yaml.YAMLError("duplicate keys are not allowed")
+            seen.add(key)
+        return super().construct_mapping(node, deep)
+
+
+class _Fields(NamedTuple):
+    name: str
+    contact_url: str | None
+    cta_label: str | None
+    logo_path: str | None
+    footer_text: str | None
+
+
+@dataclass(frozen=True)
+class BrandProfile:
+    name: str
+    contact_url: str | None = None
+    cta_label: str | None = None
+    logo_data_url: str | None = None
+    footer_text: str | None = None
+
+
+def load_brand(path: Path) -> BrandProfile:
+    fields = _parse_fields(path)
+    logo_data_url = (
+        None if fields.logo_path is None else _load_logo(path.parent, fields.logo_path, path)
+    )
+    return BrandProfile(
+        fields.name,
+        fields.contact_url,
+        fields.cta_label,
+        logo_data_url,
+        fields.footer_text,
+    )
+
+
+def brand_input_paths(brand_path: Path) -> tuple[Path, ...]:
+    """Local files the brand introduces, for output-collision checks."""
+    fields = _parse_fields(brand_path)
+    if fields.logo_path is None:
+        return (brand_path,)
+    return (brand_path, _resolved_logo_path(brand_path.parent, fields.logo_path, brand_path))
+
+
+def _parse_fields(path: Path) -> _Fields:
+    data = _load_mapping(path)
+    for key in data:
+        if key not in _FIELDS:
+            raise BrandError(f"Invalid brand file {path}: unknown key {key}")
+    name = _field_string(data, "name", path, MAX_BRAND_NAME_CHARS)
+    if name is None:
+        raise BrandError(f"Invalid brand file {path}: name is required")
+    contact_url = _validate_contact_url(
+        _field_string(data, "contact_url", path, MAX_CONTACT_URL_CHARS), path
+    )
+    cta_label = _field_string(data, "cta_label", path, MAX_CTA_LABEL_CHARS)
+    if cta_label is not None and contact_url is None:
+        raise BrandError(f"Invalid brand file {path}: cta_label requires contact_url")
+    if contact_url is not None:
+        cta_label = cta_label or _DEFAULT_CTA
+    logo_path = _field_string(data, "logo_path", path, MAX_LOGO_PATH_CHARS)
+    footer_text = _field_string(data, "footer_text", path, MAX_FOOTER_CHARS)
+    return _Fields(name, contact_url, cta_label, logo_path, footer_text)
+
+
+def _load_mapping(path: Path) -> dict:
+    source = _read_bounded_source(path, MAX_BRAND_BYTES, "brand file")
+    try:
+        data = yaml.load(source, Loader=_FlatLoader)
+    except (yaml.YAMLError, TypeError, ValueError, RecursionError):
+        raise BrandError(f"Invalid brand file {path}: not a flat YAML mapping") from None
+    if not isinstance(data, dict):
+        raise BrandError(f"Invalid brand file {path}: must be a flat YAML mapping")
+    return data
+
+
+def _read_bounded_source(path: Path, limit: int, kind: str) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        reason = exc.strerror or "could not open file"
+        raise BrandError(f"Invalid {kind} {path}: {reason}") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise BrandError(f"Invalid {kind} {path}: not a regular file")
+        chunks: list[bytes] = []
+        size = 0
+        while True:
+            chunk = os.read(fd, _READ_CHUNK)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > limit:
+                raise BrandError(f"Invalid {kind} {path}: file exceeds the size limit")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    try:
+        return b"".join(chunks).decode("utf-8")
+    except UnicodeDecodeError:
+        raise BrandError(f"Invalid {kind} {path}: file is not valid UTF-8") from None
+
+
+def _field_string(data: dict, key: str, path: Path, limit: int) -> str | None:
+    if key not in data:
+        return None
+    value = data[key]
+    if not isinstance(value, str):
+        raise BrandError(f"Invalid brand file {path}: {key} must be a string")
+    value = value.strip()
+    if not value:
+        raise BrandError(f"Invalid brand file {path}: {key} must not be empty")
+    if _forbidden_text(value):
+        raise BrandError(f"Invalid brand file {path}: {key} contains control or bidi characters")
+    if len(value) > limit:
+        raise BrandError(f"Invalid brand file {path}: {key} exceeds {limit} characters")
+    return value
+
+
+def _forbidden_text(text: str) -> bool:
+    return any(unicodedata.category(char) in ("Cc", "Cs") or ord(char) in _BIDI for char in text)
+
+
+def _validate_contact_url(value: str | None, path: Path) -> str | None:
+    if value is None:
+        return None
+    if any(char.isspace() or char == "\\" or _forbidden_text(char) for char in value):
+        raise BrandError(f"Invalid brand file {path}: contact_url contains forbidden characters")
+    if _BAD_ESCAPE.search(value):
+        raise BrandError(f"Invalid brand file {path}: contact_url has a malformed percent escape")
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        raise BrandError(f"Invalid brand file {path}: contact_url is not a valid link") from None
+    if parts.scheme == "mailto":
+        return _validate_mailto(value, parts, path)
+    if parts.scheme != "https":
+        raise BrandError(f"Invalid brand file {path}: contact_url must use https or mailto")
+    _reject_encoded_controls(value, path)
+    if parts.username or parts.password:
+        raise BrandError(f"Invalid brand file {path}: contact_url must not carry credentials")
+    try:
+        port = parts.port
+    except ValueError:
+        raise BrandError(f"Invalid brand file {path}: contact_url has an invalid port") from None
+    if port == 0:
+        raise BrandError(f"Invalid brand file {path}: contact_url has an invalid port")
+    host = parts.hostname
+    if not host:
+        raise BrandError(f"Invalid brand file {path}: contact_url needs a host")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        _validate_hostname(host, path)
+        return value
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if not address.is_global:
+        raise BrandError(f"Invalid brand file {path}: contact_url host is not a public address")
+    return value
+
+
+def _validate_mailto(value: str, parts, path: Path) -> str:
+    if "%" in value or parts.query or parts.fragment:
+        raise BrandError(f"Invalid brand file {path}: contact_url mailto link is too complex")
+    address = parts.path
+    local, separator, domain = address.rpartition("@")
+    if not separator or "@" in domain:
+        raise BrandError(f"Invalid brand file {path}: contact_url needs one mail address")
+    for part in local.split("."):
+        if not _LOCAL_PART.fullmatch(part):
+            raise BrandError(
+                f"Invalid brand file {path}: contact_url has an invalid mail local part"
+            )
+    try:
+        ipaddress.ip_address(domain)
+    except ValueError:
+        _validate_hostname(domain, path, minimum_two=True)
+        return value
+    raise BrandError(f"Invalid brand file {path}: contact_url needs a DNS mail host")
+
+
+def _validate_hostname(host: str, path: Path, *, minimum_two: bool = True) -> None:
+    if len(host) > 253:
+        raise BrandError(f"Invalid brand file {path}: contact_url host is too long")
+    labels = host.split(".")
+    if minimum_two and len(labels) < 2:
+        raise BrandError(f"Invalid brand file {path}: contact_url host needs two or more labels")
+    for label in labels:
+        if not _LABEL.fullmatch(label):
+            raise BrandError(f"Invalid brand file {path}: contact_url has an invalid host")
+    if labels[-1].isdigit():
+        raise BrandError(f"Invalid brand file {path}: contact_url has an invalid host")
+
+
+def _reject_encoded_controls(value: str, path: Path) -> None:
+    try:
+        decoded = unquote(value, errors="strict")
+    except UnicodeDecodeError:
+        raise BrandError(
+            f"Invalid brand file {path}: contact_url has an invalid percent escape"
+        ) from None
+    if _forbidden_text(decoded) or any(char.isspace() or char == "\\" for char in decoded):
+        raise BrandError(f"Invalid brand file {path}: contact_url encodes forbidden characters")
+
+
+def _resolved_logo_path(yaml_dir: Path, value: str, path: Path) -> Path:
+    if "\\" in value or value.startswith("/") or _SCHEME_PREFIX.match(value):
+        raise BrandError(f"Invalid brand file {path}: logo_path must be a relative path")
+    if ".." in value.split("/"):
+        raise BrandError(f"Invalid brand file {path}: logo_path must not contain '..'")
+    try:
+        root = yaml_dir.resolve(strict=True)
+        target = (yaml_dir / value).resolve()
+    except OSError:
+        raise BrandError(f"Invalid brand file {path}: logo_path could not be resolved") from None
+    if target == root or not target.is_relative_to(root):
+        raise BrandError(
+            f"Invalid brand file {path}: logo_path must stay inside the brand file directory"
+        )
+    return target
+
+
+def _load_logo(yaml_dir: Path, value: str, path: Path) -> str:
+    root = yaml_dir.resolve(strict=True)
+    _resolved_logo_path(yaml_dir, value, path)
+    components = tuple(part for part in value.split("/") if part and part != ".")
+    data = _open_logo(components, root, path)
+    return _validate_logo_pixels(data, path)
+
+
+def _open_logo(components: tuple[str, ...], root: Path, path: Path) -> bytes:
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    file_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        dir_fd = os.open(root, dir_flags)
+    except OSError as exc:
+        raise BrandError(
+            f"Invalid brand file {path}: logo_path: {exc.strerror or 'could not open directory'}"
+        ) from None
+    try:
+        walked: list[int] = []
+        current = dir_fd
+        try:
+            for component in components[:-1]:
+                try:
+                    walked_flags = dir_flags | getattr(os, "O_NOFOLLOW", 0)
+                    current = os.open(component, walked_flags, dir_fd=current)
+                except OSError as exc:
+                    reason = exc.strerror or "could not open path"
+                    raise BrandError(f"Invalid brand file {path}: logo_path: {reason}") from None
+                walked.append(current)
+            try:
+                logo_fd = os.open(components[-1], file_flags, dir_fd=current)
+            except OSError as exc:
+                raise BrandError(
+                    f"Invalid brand file {path}: logo_path: {exc.strerror or 'could not open file'}"
+                ) from None
+            try:
+                if not stat.S_ISREG(os.fstat(logo_fd).st_mode):
+                    raise BrandError(f"Invalid brand file {path}: logo_path: not a regular file")
+                return _read_logo_bytes(logo_fd, path)
+            finally:
+                os.close(logo_fd)
+        finally:
+            for fd in walked:
+                os.close(fd)
+    finally:
+        os.close(dir_fd)
+
+
+def _read_logo_bytes(fd: int, path: Path) -> bytes:
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        chunk = os.read(fd, _READ_CHUNK)
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > MAX_LOGO_BYTES:
+            raise BrandError(f"Invalid brand file {path}: logo_path exceeds the size limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _validate_logo_pixels(data: bytes, path: Path) -> str:
+    if data.startswith(_PNG_SIGNATURE):
+        mime, fmt = "image/png", "PNG"
+    elif data.startswith(_JPEG_SOI):
+        mime, fmt = "image/jpeg", "JPEG"
+    else:
+        raise BrandError(f"Invalid brand file {path}: logo_path is not a PNG or JPEG image")
+    try:
+        image = Image.open(io.BytesIO(data))
+    except Exception:
+        raise BrandError(f"Invalid brand file {path}: logo_path is not a readable image") from None
+    if image.format != fmt or getattr(image, "n_frames", 1) != 1:
+        raise BrandError(f"Invalid brand file {path}: logo_path must be a single-frame image")
+    width, height = image.size
+    if not (1 <= width <= MAX_LOGO_DIMENSION and 1 <= height <= MAX_LOGO_DIMENSION):
+        raise BrandError(
+            f"Invalid brand file {path}: logo_path must be at most {MAX_LOGO_DIMENSION} pixels "
+            "per axis"
+        )
+    if width * height > MAX_LOGO_PIXELS:
+        raise BrandError(f"Invalid brand file {path}: logo_path has too many pixels")
+    try:
+        image.load()
+        encoded = _reencode(image, fmt)
+    except Exception:
+        raise BrandError(
+            f"Invalid brand file {path}: logo_path is not a readable static image"
+        ) from None
+    if len(encoded) > MAX_LOGO_BYTES:
+        raise BrandError(f"Invalid brand file {path}: encoded logo exceeds the size limit")
+    return f"data:{mime};base64,{base64.b64encode(encoded).decode('ascii')}"
+
+
+def _reencode(image: Image.Image, fmt: str) -> bytes:
+    mode = image.mode
+    if fmt == "JPEG" or mode == "CMYK":
+        mode = "RGB"
+    elif mode in ("P", "PA"):
+        mode = "RGBA"
+    clean = image.convert(mode)
+    clean.info = {}  # the encoders copy metadata chunks from this mapping
+    buffer = io.BytesIO()
+    if fmt == "JPEG":
+        clean.save(buffer, format="JPEG", quality=85)
+    else:
+        clean.save(buffer, format="PNG")
+    return buffer.getvalue()

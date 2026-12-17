@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 from jinja2 import Environment
 
+from fairwarn.branding import BrandProfile
 from fairwarn.comparison import STATE_LABELS, comparison_note
 from fairwarn.models import SEVERITY_RANK, ScanReport, sanitize_evidence
 
@@ -22,7 +23,9 @@ def _safe_citation(url: str) -> bool:
         return False
 
 
-def render_html(report: ScanReport, *, ai_context: str | None = None) -> str:
+def render_html(
+    report: ScanReport, *, ai_context: str | None = None, brand: BrandProfile | None = None
+) -> str:
     template = (
         files("fairwarn.render.templates").joinpath("report.html.j2").read_text(encoding="utf-8")
     )
@@ -83,6 +86,7 @@ def render_html(report: ScanReport, *, ai_context: str | None = None) -> str:
     return env.from_string(template).render(
         report=report,
         ai_context=ai_context,
+        brand=brand,
         findings=findings,
         counts=counts,
         takeaway=takeaway,
