@@ -60,7 +60,7 @@ REASON_EXPLANATIONS: Mapping[str, str] = {
     "no_apex": "No registrable name was available for this DNS check.",
     "no_response": "No response was received, so this check was skipped.",
     "non_https": "The page was not served over HTTPS, so this check was skipped.",
-    "truncated_body": "The page body was truncated, so this check was skipped.",
+    "truncated_body": "The page body was truncated. No issue was confirmed in the portion scanned.",
     "empty_body": "The page body was empty, so this check was skipped.",
     "missing_observation": (
         "The scan did not observe the data this check needs, so it was skipped."

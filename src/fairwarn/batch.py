@@ -42,7 +42,15 @@ from fairwarn.report import breached, build_scan_report
 BatchStatus = Literal["complete", "incomplete", "failed", "not_run", "duplicate"]
 BatchReason = (
     Literal[
-        "invalid_target", "scan_failed", "output_failed", "circuit_open", "deadline", "interrupted"
+        "collection_warning",
+        "truncated_body",
+        "incomplete_coverage",
+        "invalid_target",
+        "scan_failed",
+        "output_failed",
+        "circuit_open",
+        "deadline",
+        "interrupted",
     ]
     | NetworkFailure
 )
@@ -63,6 +71,7 @@ _DISPLAY_CONTROLS = dict.fromkeys(
         *range(0x2066, 0x206A),
     ]
 )
+_CONDITIONAL_SKIPS = {"header_absent", "cms_version_unassessed", "non_https"}
 _NETWORK_CODES: frozenset[str] = frozenset(
     ("dns_timeout", "dns_no_address", "dns_failure", "connect_timeout", "connect_failure")
 )
@@ -262,16 +271,24 @@ def run_batch(
             output.write_report(name, contents)
         except Exception:
             return BatchResult(entry.line, display, "failed", None, False, "output_failed", None)
-        incomplete = bool(snapshot.collection_warnings) or any(
-            assessment.status != "assessed" for assessment in run.check_coverage.values()
-        )
+        reason: BatchReason | None = None
+        for assessment in run.check_coverage.values():
+            if assessment.status == "skipped" and assessment.reason in _CONDITIONAL_SKIPS:
+                continue
+            if assessment.reason == "truncated_body":
+                reason = "truncated_body"
+                break
+            if assessment.status != "assessed":
+                reason = "incomplete_coverage"
+        if reason is None and snapshot.collection_warnings:
+            reason = "collection_warning"
         return BatchResult(
             entry.line,
             display,
-            "incomplete" if incomplete else "complete",
+            "incomplete" if reason else "complete",
             name,
             breached(run.findings, fail_on),
-            None,
+            reason,
             None,
         )
 

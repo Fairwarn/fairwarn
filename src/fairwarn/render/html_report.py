@@ -58,7 +58,7 @@ def render_html(
     catalog = load_catalog() if incomplete else {}
     incomplete_checks = [
         (
-            catalog[check_id].title if check_id in catalog else check_id,
+            catalog[check_id].check_name if check_id in catalog else check_id,
             check_id,
             REASON_EXPLANATIONS.get(reason, "") if reason else "",
         )

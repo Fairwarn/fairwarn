@@ -105,6 +105,7 @@ _CHECKS = (
 
 _SEVERITIES = frozenset(get_args(Severity))
 _REQUIRED_FIELDS = (
+    "check_name",
     "title",
     "category",
     "severity",
@@ -175,6 +176,7 @@ def parse_check(check_id: str, entry: object) -> CheckMeta:
         raise ValueError(f"{check_id}: severity must be one of {sorted(_SEVERITIES)}")
     return CheckMeta(
         id=check_id,
+        check_name=values["check_name"],
         title=values["title"],
         category=values["category"],
         severity=cast(Severity, values["severity"]),

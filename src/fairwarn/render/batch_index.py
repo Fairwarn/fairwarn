@@ -22,6 +22,9 @@ STATUS_LABELS: Mapping[str, str] = {
 
 # Fixed, operator-facing phrases; raw remote error strings never reach the index.
 REASON_LABELS: Mapping[str, str] = {
+    "collection_warning": "Collection warning",
+    "truncated_body": "Response body truncated",
+    "incomplete_coverage": "Incomplete check coverage",
     "invalid_target": "The target line was rejected during preflight.",
     "scan_failed": "The scan failed.",
     "output_failed": "The report file could not be written.",

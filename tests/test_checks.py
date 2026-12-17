@@ -819,6 +819,7 @@ def load_from_text(monkeypatch, text):
 def single_check_yaml(citations):
     return (
         "missing-spf:\n"
+        "  check_name: SPF record presence\n"
         "  title: No SPF record\n"
         "  category: Email\n"
         "  severity: medium\n"
@@ -1490,8 +1491,14 @@ def test_truncated_page_keeps_only_supported_positive_observations(monkeypatch):
     monkeypatch.setattr(page, "MAX_BODY_BYTES", len(markup))
     run = page_run(markup + '<form action="http://other.net/outside"></form>')
     findings = by_id(run)
-    assert findings["missing-sri"].evidence == "script: https://cdn.net/absolute"
-    assert findings["insecure-form-action"].evidence == "form: http://other.net/action"
+    assert (
+        findings["missing-sri"].evidence == "script: https://cdn.net/absolute\n"
+        "Note: Homepage body was truncated. Additional instances may appear later."
+    )
+    assert (
+        findings["insecure-form-action"].evidence == "form: http://other.net/action\n"
+        "Note: Homepage body was truncated. Additional instances may appear later."
+    )
     assert "outdated-cms" not in findings
     assert run.check_coverage["outdated-cms"].reason == "truncated_body"
     run = page_run('<script src="//cdn.net/relative"></script>', truncated=True)
@@ -1728,3 +1735,61 @@ def test_wave_one_predicates_all_start_at_revision_one():
         WAVE_ONE_IDS, 1
     )
     assert not WAVE_ONE_IDS.intersection(registry.LEGACY_V01_REVISIONS)
+
+
+def test_catalog_has_neutral_check_names():
+    catalog = load_catalog()
+    assert set(catalog) == set(CHECK_REVISIONS)
+    for meta in catalog.values():
+        assert meta.check_name.strip()
+        assert meta.check_name != meta.title
+    assert (
+        "This registrable domain is derived using the Public Suffix List "
+        "and may differ from the DNS zone apex." in catalog["missing-dnssec"].whats_wrong
+    )
+
+
+@pytest.mark.parametrize(
+    ("values", "unsafe"),
+    [
+        (("strict-origin, unsafe-url",), True),
+        (("unsafe-url, strict-origin-when-cross-origin",), False),
+        (("strict-origin", "unsafe-url"), True),
+        (("unsafe-url", "strict-origin"), False),
+        (("origin", " Unsafe-URL, unknown"), True),
+    ],
+)
+def test_last_recognized_referrer_policy(values, unsafe):
+    fields = headers_without("referrer-policy") + tuple(("Referrer-Policy", v) for v in values)
+    findings = run_all_checks(snapshot(https=https(headers=fields)))
+    assert ids(findings) == (["missing-referrer-policy"] if unsafe else [])
+    if unsafe:
+        assert findings[0].evidence == "Referrer-Policy: unsafe-url"
+
+
+def test_sri_deduplicates_query_variants_before_capping():
+    markup = "".join(
+        f'<script src="https://www.googletagmanager.com/gtag/js?id={n}"></script>' for n in range(4)
+    )
+    assert (
+        by_id(page_run(markup))["missing-sri"].evidence
+        == "script: https://www.googletagmanager.com/gtag/js"
+    )
+
+
+def test_sri_counts_unique_resources_beyond_cap():
+    markup = "".join(f'<script src="https://cdn{n}.net/a"></script>' for n in [3, 1, 3, 2, 5, 4, 4])
+    assert by_id(page_run(markup))["missing-sri"].evidence.splitlines() == [
+        "script: https://cdn3.net/a",
+        "script: https://cdn1.net/a",
+        "script: https://cdn2.net/a",
+        "... and 2 more third-party resources without integrity attributes",
+    ]
+
+
+def test_truncated_stylesheet_is_unclassifiable():
+    markup = '<link rel="stylesheet" href="//cdn.net/a.css">'
+    response = replace(snapshot().https, body_text=markup, body_truncated=True)
+    parsed = page.parse_homepage(response)
+    assert page._sri_evidence(parsed, response.final_url) == ([], True)
+    assert page_run(markup, truncated=True).check_coverage["missing-sri"].reason == "truncated_body"

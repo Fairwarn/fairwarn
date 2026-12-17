@@ -12,6 +12,16 @@ from fairwarn.config import HSTS_MIN_MAX_AGE
 from fairwarn.models import CheckAssessment, CheckMeta, Finding, HttpResult, PassiveSnapshot
 
 _MAX_AGE_RE = re.compile(r"max-age\s*=\s*(\d+)", re.IGNORECASE)
+_REFERRER_POLICIES = {
+    "no-referrer",
+    "no-referrer-when-downgrade",
+    "origin",
+    "origin-when-cross-origin",
+    "same-origin",
+    "strict-origin",
+    "strict-origin-when-cross-origin",
+    "unsafe-url",
+}
 _ABSENT = "(absent)"
 HSTS_CHECK_IDS = ("missing-hsts", "weak-hsts")
 HEADER_CHECK_IDS = (
@@ -71,9 +81,15 @@ def check_headers(snapshot: PassiveSnapshot, catalog: Mapping[str, CheckMeta]) -
         )
 
     referrer = header_values(response, "referrer-policy")
-    if not referrer or all(value.strip().casefold() == "unsafe-url" for value in referrer):
+    policy = None
+    for value in referrer:
+        for token in value.split(","):
+            candidate = token.strip().casefold()
+            if candidate in _REFERRER_POLICIES:
+                policy = candidate
+    if not referrer or policy == "unsafe-url":
         evidence = (
-            f"Referrer-Policy: {referrer[0]}"
+            f"Referrer-Policy: {policy}"
             if referrer
             else f"{where} (status {status}) sent no Referrer-Policy header"
         )

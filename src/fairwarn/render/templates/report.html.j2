@@ -438,8 +438,8 @@ tfoot { display: table-row-group; }
     <div class="warnings">
       <h3>Checks that could not be assessed</h3>
       <ul>
-        {% for title, check_id, reason in incomplete_checks %}
-        <li>{{ title }} (<code>{{ check_id }}</code>){% if reason %}. {{ reason }}{% endif %}</li>
+        {% for check_name, check_id, reason in incomplete_checks %}
+        <li>{{ check_name }} (<code>{{ check_id }}</code>){% if reason %}. {{ reason }}{% endif %}</li>
         {% endfor %}
       </ul>
     </div>

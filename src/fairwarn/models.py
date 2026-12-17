@@ -173,6 +173,7 @@ class Citation:
 @dataclass(frozen=True)
 class CheckMeta:
     id: str
+    check_name: str
     title: str
     category: str
     severity: Severity

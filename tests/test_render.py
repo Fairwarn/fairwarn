@@ -382,12 +382,11 @@ def test_html_shows_incomplete_coverage_without_warnings():
     )
     html = render_html(incomplete)
     assert "No findings in the checks that completed. Some checks could not be assessed." in html
-    assert "Third-party resource lacks integrity metadata (<code>missing-sri</code>)" in html
+    assert "Third-party Subresource Integrity (<code>missing-sri</code>)" in html
+    assert "Third-party resource lacks integrity metadata" not in html
+    assert "Homepage declares an outdated or end-of-life CMS release" not in html
     assert "An address in the markup could not be classified." in html
-    assert (
-        "Homepage declares an outdated or end-of-life CMS release (<code>outdated-cms</code>)"
-        in html
-    )
+    assert "CMS release status (<code>outdated-cms</code>)" in html
     assert "The scan date is outside the CMS table’s assessment window." in html
     assert html.index("<code>missing-sri</code>") < html.index("<code>outdated-cms</code>")
     assert "missing-caa" not in html
