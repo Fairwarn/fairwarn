@@ -159,7 +159,9 @@ def _endpoint(base_url: str) -> tuple[Literal["http", "https"], str, int, str, s
     if scheme == "http":
         authority = f"{authority}:{port}"
     origin = f"{scheme}://{authority}"
-    return scheme, host, port, origin, f"{origin}{parts.path.rstrip('/')}/chat/completions"
+    url = f"{origin}{parts.path.rstrip('/')}/chat/completions"
+    httpx.URL(url)
+    return scheme, host, port, origin, url
 
 
 def _validated_settings(
@@ -186,7 +188,7 @@ def load_ai_settings(base_url: str | None, model: str | None) -> AiSettings:
         settings = AiSettings(base_url, model.strip(), key)
         _validated_settings(settings)
         return settings
-    except (FairwarnError, ValueError):
+    except (FairwarnError, httpx.InvalidURL, ValueError):
         raise AiUnavailableError() from None
 
 
@@ -416,5 +418,5 @@ def request_ai(
         text = _parse_response(result, outreach=summary.outreach_requested, key=secret)
         remaining()
         return text
-    except (FairwarnError, httpx.HTTPError, OSError, ValueError, RecursionError):
+    except (FairwarnError, httpx.HTTPError, httpx.InvalidURL, OSError, ValueError, RecursionError):
         raise AiUnavailableError() from None

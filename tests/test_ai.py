@@ -181,6 +181,12 @@ def test_rejects_unsafe_endpoint(url):
         )
 
 
+def test_unrepresentable_provider_url_fails_before_network():
+    settings = replace(SETTINGS, base_url="https://provider.example/" + "a" * 65536)
+    with pytest.raises(AiUnavailableError):
+        request_ai(settings, SUMMARY, resolver=forbidden, transport_factory=forbidden)
+
+
 @pytest.mark.parametrize("answers", [(), ("8.8.8.8", "127.0.0.1"), ("invalid",), ("224.0.0.1",)])
 def test_rejects_entire_invalid_dns_answer_set(answers):
     with pytest.raises(AiUnavailableError):
