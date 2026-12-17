@@ -1051,6 +1051,24 @@ def test_batch_index_escapes_targets_and_carries_no_scripts(tmp_path):
         assert f'href="{href}' not in html
 
 
+def test_batch_index_preserves_input_scheme_and_strips_display_controls(tmp_path):
+    http_target = "http://info.cern.ch"
+    marked_target = "https://other.example/a\u061c\u0085\u202eb?private=1#fragment"
+    plan, _ = load_batch_list(write_list(tmp_path, f"{http_target}\n{marked_target}\n"))
+    scanner = FakeScanner({entry.target: snapshot(entry.target) for entry in plan})
+    summary = run(tmp_path, scanner, FakeClock(), plan)
+
+    assert plan[0].normalized_url == "https://info.cern.ch/"
+    assert plan[0].display_url == summary.rows[0].display_url == http_target
+    assert plan[1].display_url == summary.rows[1].display_url == "https://other.example/ab"
+    assert summary.rows[0].report_name == report_basename(plan[0])
+    html = (tmp_path / "out" / "index.html").read_text(encoding="utf-8")
+    assert '<td class="url">http://info.cern.ch</td>' in html
+    assert '<td class="url">https://other.example/ab</td>' in html
+    assert "https://info.cern.ch/" not in html
+    assert "private=1" not in html and "#fragment" not in html
+
+
 def test_batch_index_shows_counts_timestamps_and_exact_links(tmp_path):
     clock = FakeClock()
     scanner = FakeScanner(

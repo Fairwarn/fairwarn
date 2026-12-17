@@ -67,10 +67,14 @@ def render_html(
     if findings:
         high = counts["high"]
         gaps = len(findings) - high
+        top = findings[0]
+        priority = f"Fix {top.title} first"
+        if top.id in {"missing-caa", "missing-dnssec"}:
+            priority = f'Review "{top.title}" first'
         takeaway = (
             f"Found {high} high-priority {'issue' if high == 1 else 'issues'} and "
             f"{gaps} hardening {'gap' if gaps == 1 else 'gaps'} across passive checks. "
-            f"Fix {findings[0].title} first"
+            f"{priority}"
         )
         if report.collection_warnings:
             takeaway += "; collection warnings below show where coverage was limited"

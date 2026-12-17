@@ -407,7 +407,7 @@ missing-caa:
   citations:
     - label: RFC 8659 §3
       url: https://www.rfc-editor.org/rfc/rfc8659.html#section-3
-  fix_package: tls-hardening
+  fix_package: dns-hardening
 
 missing-dnssec:
   title: No DNSKEY answer for the queried name
