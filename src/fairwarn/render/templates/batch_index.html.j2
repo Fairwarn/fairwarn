@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fairwarn batch report</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: light-dark(#FAF8F4, #0D1117);
+  --surface: light-dark(#FFFFFF, #141820);
+  --surface-subtle: light-dark(#F4F1EA, #1B222C);
+  --ink: light-dark(#141820, #F5EFE4);
+  --ink-muted: light-dark(#555B64, #B0B7C1);
+  --border: light-dark(rgba(20, 24, 32, 0.10), rgba(245, 239, 228, 0.12));
+  --ok: light-dark(#2F6B4F, #7FC8A9);
+  --warn: light-dark(#875004, #E7B46C);
+  --bad: light-dark(#A12F32, #F1A2A3);
+  --radius: 12px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 100%/1.6 system-ui, sans-serif;
+}
+body { margin: 0 auto; max-width: 64rem; padding: 2rem clamp(16px, 4vw, 32px); }
+h1 { font-size: 1.5rem; margin: 0 0 0.25rem; }
+p.lede { color: var(--ink-muted); margin: 0 0 1.5rem; }
+dl.counts {
+  display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; margin: 0 0 1.5rem;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 1rem;
+}
+dl.counts > div { min-width: 6rem; }
+dt { font-size: 0.8125rem; color: var(--ink-muted); }
+dd { margin: 0; font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+table { width: 100%; border-collapse: collapse; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+caption { text-align: left; color: var(--ink-muted); font-size: 0.875rem; padding-bottom: 0.5rem; }
+th, td { text-align: left; padding: 0.5rem 0.75rem; border-top: 1px solid var(--border);
+  vertical-align: top; font-size: 0.9375rem; }
+thead th { border-top: 0; font-size: 0.8125rem; text-transform: uppercase;
+  letter-spacing: 0.04em; color: var(--ink-muted); }
+td.num { font-variant-numeric: tabular-nums; }
+td.url { overflow-wrap: anywhere; font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-size: 0.875rem; }
+td.breach-yes { color: var(--bad); font-weight: 600; }
+span.status { white-space: nowrap; }
+span.status.complete { color: var(--ok); }
+span.status.incomplete { color: var(--warn); }
+span.status.failed, span.status.not_run { color: var(--bad); }
+td.reason { color: var(--ink-muted); font-size: 0.875rem; overflow-wrap: anywhere; }
+a { color: inherit; }
+footer { color: var(--ink-muted); font-size: 0.875rem; margin-top: 1.5rem; }
+</style>
+</head>
+<body>
+<h1>Fairwarn batch report</h1>
+<p class="lede">Started {{ started_at_utc }} &middot; finished {{ finished_at_utc }} (UTC). Targets appear in list order.</p>
+<dl class="counts">
+  <div><dt>Complete</dt><dd>{{ counts.complete }}</dd></div>
+  <div><dt>Incomplete</dt><dd>{{ counts.incomplete }}</dd></div>
+  <div><dt>Failed</dt><dd>{{ counts.failed }}</dd></div>
+  <div><dt>Not run</dt><dd>{{ counts.not_run }}</dd></div>
+  <div><dt>Duplicate</dt><dd>{{ counts.duplicate }}</dd></div>
+</dl>
+<table>
+<caption>Every input line with its outcome. Report links open files inside this directory.</caption>
+<thead>
+<tr><th scope="col">Line</th><th scope="col">Target</th><th scope="col">Status</th>
+<th scope="col">Report</th><th scope="col">Breach</th><th scope="col">Reason</th></tr>
+</thead>
+<tbody>
+{% for row in rows %}
+<tr>
+  <td class="num">{{ row.line }}</td>
+  <td class="url">{{ row.display_url if row.display_url else "&mdash;" }}</td>
+  <td><span class="status {{ row.status|lower }}">{{ row.status }}</span></td>
+  <td>{% if row.report_name %}<a href="{{ row.report_name }}">Open report</a>{% else %}&mdash;{% endif %}</td>
+  <td class="{{ 'breach-yes' if row.breached }}">{{ "Yes" if row.breached else "No" }}</td>
+  <td class="reason">{{ row.reason }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+<footer>
+<p>Fairwarn ran passive checks only: DNS, TLS and homepage responses. Target lines are listed as
+text, not links. A rerun needs a fresh output directory.</p>
+</footer>
+</body>
+</html>

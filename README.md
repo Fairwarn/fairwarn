@@ -47,6 +47,39 @@ packages:
 threshold. Errors return 2. The scan is passive and does not fetch subresources or
 execute JavaScript.
 
+## Scan a client list
+
+```sh
+fairwarn batch clients.txt --out-dir reports/
+fairwarn batch clients.txt --out-dir reports/ --brand studio.yaml --prices prices.yaml --fail-on medium
+```
+
+`batch` scans every URL in a UTF-8 text file, one per line, and writes each target's
+HTML report plus a summary `index.html` into an existing output directory. Blank
+lines and lines starting with `#` are ignored; a leading byte-order mark is
+tolerated. Duplicate targets after normalization run once, and their rows link to
+the first report. A line whose URL carries credentials (`https://user:pass@example.com`)
+is rejected during preflight, before any connection is made.
+
+The output directory must already exist. Fairwarn creates `index.html` and each
+`<slug>-<sha256>.html` report exclusively and refuses to replace anything already
+there, including the list, brand, logo, and price inputs. Reuse needs a fresh
+directory, because an interrupted run can leave the index reservation behind.
+
+Lists are bounded at 100 targets of 2048 bytes each in a 256 KiB file. Up to 4
+targets run concurrently, each still bounded by the usual 30-second scan budget,
+with the whole run capped at 15 minutes. Connections to the same hostname or IP
+address are spaced at least one second apart, including across redirects, and both
+handshake attempts of a certificate fallback hold their own spacing. After three
+identical consecutive network failures the run stops scheduling new targets and
+marks the rest not run. One Ctrl-C stops admission, lets started scans settle, and
+still publishes the index.
+
+Exit codes follow a fixed order: 2 when any target failed or did not run, the run
+was interrupted, or the index could not be published; otherwise 1 when any written
+report breaches `--fail-on`; otherwise 0. A scan that wrote a report with
+incomplete check coverage or collection warnings still counts as completed.
+
 ## Saved reports
 
 `--format json` writes a saved report with the scan fields plus `schema_version`,

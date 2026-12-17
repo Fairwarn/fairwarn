@@ -1,9 +1,14 @@
 import argparse
 import os
+import signal
 import sys
+import threading
+import time
 from collections.abc import Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 from typing import cast
 
 from fairwarn import __version__
@@ -13,25 +18,21 @@ from fairwarn.ai import (
     normalize_business_type,
     request_ai,
 )
+from fairwarn.batch import load_batch_list, run_batch, scan_target
 from fairwarn.branding import BrandInputs, BrandProfile, load_brand_inputs
 from fairwarn.checks.registry import ACTIVE_REVISIONS, evaluate_checks, load_catalog
 from fairwarn.collector import collect_snapshot
+from fairwarn.collector.pacing import BatchClock, BatchPacer
 from fairwarn.comparison import compare_reports, requested_key, requested_target_key
 from fairwarn.errors import AiUnavailableError, FairwarnError, ReportInputError
-from fairwarn.models import SEVERITY_RANK, Finding, PriceCard, ScanReport, Severity
-from fairwarn.output import write_report
+from fairwarn.models import PriceCard, ScanReport
+from fairwarn.output import BatchOutput, ProtectedInput, write_report
 from fairwarn.outreach import write_outreach
-from fairwarn.pricing import build_quote, load_price_card
+from fairwarn.pricing import build_quote, load_price_card, load_tracked_price_card
 from fairwarn.render.html_report import render_html
 from fairwarn.render.json_report import render_json
+from fairwarn.report import breached, build_scan_report
 from fairwarn.report_input import load_report
-
-_PASSIVE_NOTICE = "This passive scan inspected public DNS, TLS and homepage responses only."
-_NOT_CHECKED = (
-    "Subresources were not fetched and JavaScript was not executed.",
-    "Login tests, hidden-path probing and exploitation were not performed; "
-    "these require an authorized active test.",
-)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -82,6 +83,19 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Agency YAML with name, contact link, optional logo and footer for HTML output.",
     )
+    batch = commands.add_parser(
+        "batch", help="Scan a list of public websites into one report directory."
+    )
+    batch.add_argument("list", type=Path, help="UTF-8 text file with one target URL per line.")
+    batch.add_argument(
+        "--out-dir",
+        type=Path,
+        required=True,
+        help="Existing output directory for index.html and the per-target reports.",
+    )
+    batch.add_argument("--brand", type=Path, help="Agency YAML applied to every HTML report.")
+    batch.add_argument("--prices", type=Path)
+    batch.add_argument("--fail-on", choices=("low", "medium", "high"))
     return parser
 
 
@@ -95,6 +109,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.print_help()
         return 0
     try:
+        if args.command == "batch":
+            return _run_batch(args)
         if args.command == "diff":
             return _run_diff(args)
         return _run_scan(args)
@@ -121,7 +137,7 @@ def _run_diff(args: argparse.Namespace) -> int:
     destination = _destination(args)
     _refuse_output_collision(destination, _input_paths(args, branded), branded)
     write_report(destination, _render(args, current, brand=branded.profile if branded else None))
-    return int(_breached(current.findings, args.fail_on))
+    return int(breached(current.findings, args.fail_on))
 
 
 def _run_scan(args: argparse.Namespace) -> int:
@@ -138,21 +154,8 @@ def _run_scan(args: argparse.Namespace) -> int:
     _refuse_output_collision(destination, _input_paths(args, branded), branded)
     snapshot = collect_snapshot(args.url)
     run = evaluate_checks(snapshot)
-    findings = run.findings
-    report = ScanReport(
-        __version__,
-        snapshot.target_input,
-        snapshot.https.final_url
-        or (snapshot.http_probe.final_url if snapshot.http_probe else None),
-        snapshot.scanned_at_utc,
-        _PASSIVE_NOTICE,
-        _NOT_CHECKED,
-        snapshot.collection_warnings,
-        findings,
-        build_quote(findings, card) if card else None,
-        schema_version=2,
-        check_coverage=run.check_coverage,
-    )
+    report = build_scan_report(snapshot, run, prices=card)
+    findings = report.findings
     if baseline is not None:
         comparison = compare_reports(baseline, report, ACTIVE_REVISIONS)
         report = replace(report, comparison=comparison)
@@ -172,7 +175,62 @@ def _run_scan(args: argparse.Namespace) -> int:
             write_outreach(outreach, report, ai_text.outreach)
         except (OSError, ValueError):
             _warn("outreach draft could not be written")
-    return int(_breached(findings, args.fail_on))
+    return int(breached(findings, args.fail_on))
+
+
+def _run_batch(args: argparse.Namespace) -> int:
+    entries, list_input = load_batch_list(args.list)
+    protected = [list_input]
+    branded = load_brand_inputs(args.brand) if args.brand else None
+    if branded is not None:
+        protected.extend(
+            ProtectedInput(path.resolve(), identity)
+            for path, identity in zip(branded.paths, branded.identities, strict=True)
+        )
+    card = None
+    if args.prices is not None:
+        card, prices_path, prices_identity = load_tracked_price_card(args.prices)
+        protected.append(ProtectedInput(prices_path, prices_identity))
+        _warn_unknown_packages(card)
+    clock = BatchClock(monotonic, lambda: datetime.now(UTC), time.sleep)
+    cancelled = threading.Event()
+    previous_handler = None
+
+    def _interrupt(signum: int, frame: object) -> None:
+        cancelled.set()
+
+    try:
+        previous_handler = signal.signal(signal.SIGINT, _interrupt)
+    except ValueError:
+        previous_handler = None
+    try:
+        with BatchOutput(args.out_dir, tuple(protected)) as output:
+            summary = run_batch(
+                entries,
+                output=output,
+                brand=branded.profile if branded else None,
+                prices=card,
+                fail_on=args.fail_on,
+                scanner=scan_target,
+                clock=clock,
+                pacer=BatchPacer(clock, cancelled),
+                cancelled=cancelled,
+            )
+    except KeyboardInterrupt:
+        print("fairwarn: interrupted; the index was not finalized", file=sys.stderr)
+        return 2
+    finally:
+        if previous_handler is not None:
+            signal.signal(signal.SIGINT, previous_handler)
+    if summary.index_written:
+        print(args.out_dir / "index.html")
+    elif summary.index_error is not None:
+        print(f"fairwarn: {summary.index_error}", file=sys.stderr)
+    if cancelled.is_set():
+        # A first Ctrl-C that landed during output cleanup or handler
+        # restoration still fails the run; the completed index stands.
+        return 2
+    return summary.exit_code
 
 
 def _validate_ai_flags(args: argparse.Namespace) -> str | None:
@@ -208,6 +266,11 @@ def _outreach_destination(
 
 def _load_prices(path: Path) -> PriceCard:
     card = load_price_card(path)
+    _warn_unknown_packages(card)
+    return card
+
+
+def _warn_unknown_packages(card: PriceCard) -> None:
     valid = {check.fix_package for check in load_catalog().values()}
     unknown = card.packages.keys() - valid
     if unknown:
@@ -215,7 +278,6 @@ def _load_prices(path: Path) -> PriceCard:
         _warn(
             f"unrecognized price package IDs: {keys}. Valid package IDs: {', '.join(sorted(valid))}"
         )
-    return card
 
 
 def _warn(message: str) -> None:
@@ -252,12 +314,6 @@ def _render(
     if args.format == "html":
         return render_html(report, ai_context=ai_context, brand=brand)
     return render_json(report)
-
-
-def _breached(findings: Sequence[Finding], fail_on: Severity | None) -> bool:
-    return bool(
-        fail_on and any(SEVERITY_RANK[f.severity] >= SEVERITY_RANK[fail_on] for f in findings)
-    )
 
 
 def _refuse_output_collision(

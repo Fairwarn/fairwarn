@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from time import monotonic
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from fairwarn.collector.dns_client import query_dns
 from fairwarn.collector.http_client import _fetch_passive_get, fetch_passive_get
@@ -22,6 +24,9 @@ from fairwarn.config import (
 )
 from fairwarn.errors import ScanDeadlineError, ScanNetworkError
 from fairwarn.models import DnsRecords, HttpResult, PassiveSnapshot, TlsInfo
+
+if TYPE_CHECKING:
+    from fairwarn.collector.pacing import CollectionPacer
 
 _BLOCKED_STATUSES = frozenset({403, 429, 503})
 _HTTP_CERT_ERROR = re.compile(
@@ -52,11 +57,13 @@ def collect_snapshot(
     dns_resolver: DnsResolver | None = None,
     http_fetcher: HttpFetcher | None = None,
     tls_inspector: TlsInspector | None = None,
+    clock: Callable[[], float] = monotonic,
+    pacer: CollectionPacer | None = None,
 ) -> PassiveSnapshot:
-    deadline = monotonic() + total_timeout
+    deadline = clock() + total_timeout
 
     def remaining(limit: float = total_timeout) -> float:
-        budget = deadline - monotonic()
+        budget = deadline - clock()
         if budget <= 0:
             raise ScanDeadlineError("Scan deadline expired")
         return min(limit, budget)
@@ -65,20 +72,44 @@ def collect_snapshot(
     normalized_url, host, apex_domain = normalize_target_url(target)
     _, _, port = _split_target(normalized_url)
     try:
-        validated_ip = _resolve_with_timeout(host, port, remaining(DNS_TIMEOUT_SECONDS))[0]
+        validated_ip = _resolve_with_timeout(
+            host, port, remaining(DNS_TIMEOUT_SECONDS), clock=clock, pacer=pacer
+        )[0]
     except ScanNetworkError:
         remaining()
         raise
 
-    dns = (dns_resolver or query_dns)(host, apex_domain, remaining(DNS_TIMEOUT_SECONDS))
-    tls = (tls_inspector or inspect_tls)(
-        host, validated_ip=validated_ip, port=port, timeout=remaining(HTTP_TIMEOUT_SECONDS)
-    )
+    dns_timeout = remaining(DNS_TIMEOUT_SECONDS)
+    # Separate scans resolving the same name share the host lease and its
+    # start interval; the per-scan record reads stay sequential inside it.
+    if pacer is not None:
+        with pacer.resolution(host, clock() + dns_timeout):
+            dns = (dns_resolver or query_dns)(host, apex_domain, remaining(DNS_TIMEOUT_SECONDS))
+    else:
+        dns = (dns_resolver or query_dns)(host, apex_domain, remaining(DNS_TIMEOUT_SECONDS))
+    if tls_inspector is None:
+        tls = inspect_tls(
+            host,
+            validated_ip=validated_ip,
+            port=port,
+            timeout=remaining(HTTP_TIMEOUT_SECONDS),
+            clock=clock,
+            pacer=pacer,
+        )
+    else:
+        tls = tls_inspector(
+            host, validated_ip=validated_ip, port=port, timeout=remaining(HTTP_TIMEOUT_SECONDS)
+        )
     https_timeout = remaining(HTTP_TIMEOUT_SECONDS)
     options = {"max_hops": MAX_REDIRECT_HOPS, "max_bytes": MAX_BODY_BYTES}
     if http_fetcher is None:
         https = _fetch_passive_get(
-            normalized_url, timeout=https_timeout, initial_ip=validated_ip, **options
+            normalized_url,
+            timeout=https_timeout,
+            initial_ip=validated_ip,
+            clock=clock,
+            pacer=pacer,
+            **options,
         )
     else:
         https = http_fetcher(normalized_url, timeout=https_timeout, **options)
@@ -86,15 +117,25 @@ def collect_snapshot(
     if parts.port == 443:
         parts = parts._replace(netloc=parts.netloc.removesuffix(":443"))
     probe_url = _request_url(parts._replace(scheme="http"), normalized_url)
-    http = (http_fetcher or fetch_passive_get)(
-        probe_url, timeout=remaining(HTTP_TIMEOUT_SECONDS), **options
-    )
+    if http_fetcher is None:
+        http = fetch_passive_get(
+            probe_url,
+            timeout=remaining(HTTP_TIMEOUT_SECONDS),
+            clock=clock,
+            pacer=pacer,
+            **options,
+        )
+    else:
+        http = http_fetcher(probe_url, timeout=remaining(HTTP_TIMEOUT_SECONDS), **options)
     remaining()
 
     observed_tls = tls.protocol is not None or (tls.error or "").startswith(_CERT_ERROR_PREFIX)
     if not https.hops and not http.hops and not observed_tls:
+        codes = {https.failure_code, http.failure_code, tls.failure_code}
+        code = codes.pop() if len(codes) == 1 and None not in codes else None
         raise ScanNetworkError(
-            f"No response from {host}. HTTPS: {https.error}. HTTP: {http.error}. TLS: {tls.error}"
+            f"No response from {host}. HTTPS: {https.error}. HTTP: {http.error}. TLS: {tls.error}",
+            failure_code=code,
         )
 
     warnings = []

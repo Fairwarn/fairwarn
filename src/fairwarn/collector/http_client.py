@@ -1,9 +1,11 @@
+from __future__ import annotations
+
 from collections.abc import Callable, Iterable
-from contextlib import closing
+from contextlib import closing, nullcontext
 from socket import socket
 from ssl import SSLContext
 from time import monotonic
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urljoin, urlsplit
 
 import httpcore
@@ -19,9 +21,29 @@ from fairwarn.collector.net_guard import (
 )
 from fairwarn.config import HTTP_TIMEOUT_SECONDS, MAX_BODY_BYTES, MAX_REDIRECT_HOPS, USER_AGENT
 from fairwarn.errors import ScanInputError, ScanNetworkError, SsrfBlockedError
-from fairwarn.models import HttpHop, HttpResult
+from fairwarn.models import HttpHop, HttpResult, NetworkFailure
+
+if TYPE_CHECKING:
+    from fairwarn.collector.pacing import CollectionPacer
 
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
+
+
+class _DeadlineExpiry(httpcore.ConnectTimeout):
+    """A connect timeout raised before or during deadline cancellation.
+
+    The breaker counts only genuine transport connect timeouts, so deadline
+    expiry that never reached (or never finished starting) a connection stays
+    unclassified. httpx still maps this to its own ConnectTimeout.
+    """
+
+
+class _PinnedConnectTimeout(httpcore.ConnectTimeout):
+    """A timeout raised by the pinned TCP connect call itself."""
+
+
+class _PinnedConnectError(httpcore.ConnectError):
+    """A connection failure raised by the pinned TCP connect call itself."""
 
 
 class _RequestURL(httpx.URL):
@@ -101,7 +123,7 @@ class _DeadlineStream(httpcore.NetworkStream):
     ) -> httpcore.NetworkStream:
         remaining = self._remaining(timeout)
         if remaining <= 0:
-            raise httpcore.ConnectTimeout("HTTP deadline expired")
+            raise _DeadlineExpiry("HTTP deadline expired")
         stream = self.stream.start_tls(ssl_context, server_hostname, remaining)
         return _DeadlineStream(stream, self.deadline, self.clock)
 
@@ -137,13 +159,13 @@ class _PinnedBackend(httpcore.NetworkBackend):
         if timeout is not None:
             remaining = min(timeout, remaining)
         if remaining <= 0:
-            raise httpcore.ConnectTimeout("HTTP deadline expired")
+            raise _DeadlineExpiry("HTTP deadline expired")
         try:
             sock = self.connect(self.validated_ip, port, remaining)
         except TimeoutError as exc:
-            raise httpcore.ConnectTimeout(str(exc)) from exc
+            raise _PinnedConnectTimeout(str(exc)) from exc
         except OSError as exc:
-            raise httpcore.ConnectError(str(exc)) from exc
+            raise _PinnedConnectError(str(exc)) from exc
         return _DeadlineStream(SyncStream(sock), self.deadline, self.clock)
 
 
@@ -171,9 +193,11 @@ def pinned_transport(
     return transport
 
 
-def _client(validated_ip: str, deadline: float, timeout: float) -> httpx.Client:
+def _client(
+    validated_ip: str, deadline: float, timeout: float, *, clock: Callable[[], float]
+) -> httpx.Client:
     transport = pinned_transport(
-        validated_ip, deadline, clock=monotonic, transport_type=_GuardedTransport
+        validated_ip, deadline, clock=clock, transport_type=_GuardedTransport
     )
     return httpx.Client(
         transport=transport, follow_redirects=False, trust_env=False, timeout=timeout
@@ -221,8 +245,12 @@ def fetch_passive_get(
     timeout: float = HTTP_TIMEOUT_SECONDS,
     max_hops: int = MAX_REDIRECT_HOPS,
     max_bytes: int = MAX_BODY_BYTES,
+    clock: Callable[[], float] = monotonic,
+    pacer: CollectionPacer | None = None,
 ) -> HttpResult:
-    return _fetch_passive_get(url, timeout=timeout, max_hops=max_hops, max_bytes=max_bytes)
+    return _fetch_passive_get(
+        url, timeout=timeout, max_hops=max_hops, max_bytes=max_bytes, clock=clock, pacer=pacer
+    )
 
 
 def _fetch_passive_get(
@@ -232,25 +260,36 @@ def _fetch_passive_get(
     max_hops: int,
     max_bytes: int,
     initial_ip: str | None = None,
+    clock: Callable[[], float] = monotonic,
+    pacer: CollectionPacer | None = None,
 ) -> HttpResult:
     if max_hops < 0 or max_bytes < 0:
         raise ValueError("max_hops and max_bytes must be non-negative")
-    deadline = monotonic() + timeout
+    deadline = clock() + timeout
     hops: list[HttpHop] = []
     current = url
     try:
         for hop in range(max_hops + 1):
             parts, host, port = _split_target(current)
             current = _request_url(parts, current)
-            remaining = deadline - monotonic()
+            remaining = deadline - clock()
             if remaining <= 0:
                 raise ScanNetworkError("HTTP deadline expired")
             validated_ip = (
                 initial_ip
                 if hop == 0 and initial_ip is not None
-                else _resolve_with_timeout(host, port, remaining)[0]
+                else _resolve_with_timeout(host, port, remaining, clock=clock, pacer=pacer)[0]
             )
-            with _client(validated_ip, deadline, remaining) as client:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise ScanNetworkError("HTTP deadline expired")
+            if pacer is not None:
+                lease = pacer.destination(host, validated_ip, deadline)
+            else:
+                lease = nullcontext()
+            # The lease spans address validation through the close of the hop,
+            # so redirects release it before the next hop's own resolution.
+            with lease, _client(validated_ip, deadline, remaining, clock=clock) as client:
                 request = client.build_request(
                     "GET",
                     current,
@@ -292,5 +331,28 @@ def _fetch_passive_get(
                         error,
                     )
     except (httpx.HTTPError, ScanNetworkError) as exc:
-        return HttpResult(url, None, None, (), (), "", False, tuple(hops), str(exc))
+        return HttpResult(
+            url, None, None, (), (), "", False, tuple(hops), str(exc), _failure_code(exc)
+        )
     raise AssertionError("HTTP hop loop did not return")
+
+
+def _failure_code(exc: BaseException) -> NetworkFailure | None:
+    """Classify only failures raised at the pinned TCP connect boundary.
+
+    HTTPX and httpcore also wrap TLS handshake and certificate errors as
+    connect errors, and deadline expiry maps to a connect timeout, so neither
+    may count for the breaker; only the marked boundary exceptions classify.
+    """
+    if isinstance(exc, ScanNetworkError):
+        return exc.failure_code
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, _PinnedConnectTimeout):
+            return "connect_timeout"
+        if isinstance(current, _PinnedConnectError):
+            return "connect_failure"
+        current = current.__cause__ or current.__context__
+    return None

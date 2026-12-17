@@ -344,7 +344,7 @@ def test_shared_scan_deadline(monkeypatch):
     spent = 0
     budgets = []
 
-    def resolve(host, port, timeout):
+    def resolve(host, port, timeout, *, clock, pacer):
         nonlocal spent
         budgets.append(timeout)
         spent += 5
@@ -370,10 +370,15 @@ def test_shared_scan_deadline(monkeypatch):
         spent += 10
         return HttpResult(url, url, 200, (), (), "", False, (HttpHop(url, 200, None),), None)
 
-    monkeypatch.setattr(collector, "monotonic", lambda: spent)
     monkeypatch.setattr(collector, "_resolve_with_timeout", resolve)
     with pytest.raises(ScanDeadlineError):
-        collector.collect_snapshot(HOST, dns_resolver=query, http_fetcher=http, tls_inspector=tls)
+        collector.collect_snapshot(
+            HOST,
+            dns_resolver=query,
+            http_fetcher=http,
+            tls_inspector=tls,
+            clock=lambda: spent,
+        )
     assert spent == TOTAL_SCAN_TIMEOUT_SECONDS == 30
     assert budgets == [5, 5, 10, 10]
 
@@ -394,7 +399,7 @@ def test_missing_der_certificate_is_handled():
 
 
 def test_https_default_port_does_not_carry_to_http_probe(monkeypatch):
-    monkeypatch.setattr(collector, "_resolve_with_timeout", lambda *args: (PUBLIC_IP,))
+    monkeypatch.setattr(collector, "_resolve_with_timeout", lambda *args, **kwargs: (PUBLIC_IP,))
     urls = []
 
     def fetch(url, **kwargs):
@@ -658,3 +663,120 @@ def test_dnskey_stays_inside_shared_dns_deadline(spent):
         assert records.dnskey_state == "error"
         assert dict(records.errors)["dnskey"] == "timeout"
         assert len(clients) == 1
+
+
+def test_connect_failures_carry_typed_breaker_codes(monkeypatch):
+    class RefusingSocket(FakeSocket):
+        def __init__(self, error, events):
+            super().__init__(b"", events)
+            self.error = error
+
+        def connect(self, address):
+            self.events.append(("connect", address))
+            raise self.error
+
+    def resolve(host, port, family, socktype):
+        return [(socket.AF_INET, socktype, 0, "", (PUBLIC_IP, port))]
+
+    monkeypatch.setattr(net_guard.socket, "getaddrinfo", resolve)
+    failures = (
+        (TimeoutError("timed out"), "connect_timeout"),
+        (OSError("refused"), "connect_failure"),
+    )
+    for error, code in failures:
+        events = []
+        monkeypatch.setattr(
+            net_guard.socket,
+            "socket",
+            lambda family, kind, error=error, events=events: RefusingSocket(error, events),
+        )
+        result = http_client.fetch_passive_get(f"https://{HOST}/", timeout=2)
+        assert result.status_code is None
+        assert result.failure_code == code
+
+    monkeypatch.setattr(
+        net_guard.socket,
+        "socket",
+        lambda family, kind: RefusingSocket(TimeoutError("timed out"), events),
+    )
+    tls = tls_probe.inspect_tls(HOST, validated_ip=PUBLIC_IP, timeout=2)
+    assert tls.protocol is None
+    assert tls.failure_code == "connect_timeout"
+
+
+def test_tls_certificate_failures_stay_out_of_the_breaker(monkeypatch):
+    from test_collector import fake_network
+
+    fake_network(monkeypatch, [b""])
+
+    def rejecting_wrap(context, sock, *, server_hostname):
+        raise ssl.SSLCertVerificationError("certificate verify failed: expired")
+
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", rejecting_wrap)
+    result = http_client.fetch_passive_get(f"https://{HOST}/", timeout=2)
+    assert result.status_code is None
+    # HTTPX wraps handshake and certificate errors as connect errors, but the
+    # breaker only counts the pinned TCP connect boundary.
+    assert result.failure_code is None
+    assert "certificate" in (result.error or "").lower()
+
+
+def test_deadline_expiry_never_counts_as_a_connect_timeout(monkeypatch):
+    from test_collector import fake_network
+
+    events = fake_network(monkeypatch, [])
+    ticks = {"n": 0}
+
+    def expiring_clock():
+        ticks["n"] += 1
+        if ticks["n"] >= 4:  # the deadline passes right before the TCP connect
+            return 10_000.0
+        return 100.0
+
+    result = http_client._fetch_passive_get(
+        f"https://{HOST}/",
+        timeout=5.0,
+        max_hops=0,
+        max_bytes=1024,
+        initial_ip=PUBLIC_IP,
+        clock=expiring_clock,
+    )
+    assert result.status_code is None
+    # HTTPX maps pacing deadline expiry to its ConnectTimeout; it must not be
+    # misclassified as a transport connect timeout.
+    assert result.failure_code is None
+    assert "deadline" in (result.error or "").lower()
+    assert [event for event in events if event[0] == "connect"] == []
+
+
+def test_total_no_response_assigns_a_breaker_code_only_when_all_branches_agree(monkeypatch):
+    fake_network(monkeypatch, [])
+
+    def fetch(url, **kwargs):
+        return HttpResult(
+            url, None, None, (), (), "", False, (), "Connection refused", "connect_failure"
+        )
+
+    def matching_tls(host, **kwargs):
+        return TlsInfo(None, None, None, (), None, "timed out", failure_code="connect_failure")
+
+    with pytest.raises(ScanNetworkError) as raised:
+        collector.collect_snapshot(
+            HOST,
+            dns_resolver=lambda *args: EMPTY_DNS,
+            http_fetcher=fetch,
+            tls_inspector=matching_tls,
+        )
+    assert raised.value.failure_code == "connect_failure"
+
+    def divergent_tls(host, **kwargs):
+        return TlsInfo(None, None, None, (), None, "timed out", failure_code="connect_timeout")
+
+    with pytest.raises(ScanNetworkError) as raised:
+        collector.collect_snapshot(
+            HOST,
+            dns_resolver=lambda *args: EMPTY_DNS,
+            http_fetcher=fetch,
+            tls_inspector=divergent_tls,
+        )
+    assert raised.value.failure_code is None
