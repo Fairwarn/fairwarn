@@ -48,7 +48,8 @@ def query_dns(
     mx = query(host, "MX", "mx")
     txt = query(host, "TXT", "txt")
     caa = query(host, "CAA", "caa")
-    apex_txt = dmarc_txt = ()
+    apex_txt: tuple[str, ...] = ()
+    dmarc_txt: tuple[str, ...] = ()
     if apex_domain == host:
         apex_txt = txt
         errors.extend([("apex_txt", message) for key, message in errors if key == "txt"])

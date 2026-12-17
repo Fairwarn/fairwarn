@@ -14,7 +14,13 @@ from fairwarn.collector.net_guard import (
     normalize_target_url,
 )
 from fairwarn.errors import ReportInputError, ScanInputError, SsrfBlockedError
-from fairwarn.models import Comparison, ComparisonEntry, ComparisonReason, ScanReport
+from fairwarn.models import (
+    Comparison,
+    ComparisonEntry,
+    ComparisonReason,
+    ComparisonState,
+    ScanReport,
+)
 
 STATE_LABELS: Mapping[str, str] = {
     "fixed": "Fixed",
@@ -218,11 +224,18 @@ def compare_reports(
     for check_id in sorted(before_by_id.keys() | after_by_id.keys()):
         before_finding = before_by_id.get(check_id)
         after_finding = after_by_id.get(check_id)
-        shown = after_finding if after_finding is not None else before_finding
+        state: ComparisonState
         if before_finding is not None and after_finding is not None:
             reason = _remaining_reason(check_id, before, after, active_revisions)
             entries.append(
-                ComparisonEntry(check_id, "remaining", "both", shown.title, shown.severity, reason)
+                ComparisonEntry(
+                    check_id,
+                    "remaining",
+                    "both",
+                    after_finding.title,
+                    after_finding.severity,
+                    reason,
+                )
             )
         elif before_finding is not None:
             reason = _absence_reason(check_id, before, after, "after", active_revisions)
@@ -232,7 +245,7 @@ def compare_reports(
                     check_id, state, "before", before_finding.title, before_finding.severity, reason
                 )
             )
-        else:
+        elif after_finding is not None:
             reason = _absence_reason(check_id, after, before, "before", active_revisions)
             state = "new" if reason is None else "could_not_verify"
             entries.append(

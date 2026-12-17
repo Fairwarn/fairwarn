@@ -232,8 +232,10 @@ missing-referrer-policy:
     The response sets no Referrer-Policy, or explicitly allows the full URL to be sent to
     other sites (unsafe-url).
   what_could_happen: >-
-    Addresses carrying session tokens or personal data leak to every site the page links
-    to.
+    Without an explicit header, browsers use their own defaults. Modern browsers usually
+    use strict-origin-when-cross-origin, which still sends the site origin on cross-origin
+    clicks. Older clients or non-default settings may send full paths and query parameters,
+    as can an explicit unsafe-url policy.
   fix_effort: >-
     Add one response header line, for example strict-origin-when-cross-origin. Minutes of
     work.
@@ -380,13 +382,14 @@ weak-dmarc:
   category: Email
   severity: low
   whats_wrong: >-
-    The DMARC record sets p=none, which asks for reports but tells receiving servers to
-    deliver failing mail anyway.
+    The DMARC record sets p=none, which requests no DMARC-based rejection or quarantine
+    and leaves delivery decisions to each receiver's local policy.
   what_could_happen: >-
-    Spoofed mail from the domain still lands in inboxes; the policy only watches.
+    Spoofed mail can reach inboxes if the receiving server accepts it under its local
+    policy.
   fix_effort: >-
-    Move the policy to p=quarantine or p=reject after reviewing the reports. Under an
-    hour.
+    Move the policy to p=quarantine or p=reject after confirming legitimate mail
+    passes DMARC. Under an hour.
   citations:
     - label: RFC 7489
       url: https://www.rfc-editor.org/rfc/rfc7489

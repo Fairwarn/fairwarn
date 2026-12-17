@@ -21,7 +21,11 @@ def load_price_card(path: Path) -> PriceCard:
             if not isinstance(key, str) or not key.strip() or not isinstance(value, dict):
                 raise ValueError("Invalid package")
             name, summary, raw_price = value.get("name"), value.get("summary"), value.get("price")
-            if any(not isinstance(x, str) or not x.strip() for x in (name, summary)):
+            if (
+                not isinstance(name, str)
+                or not isinstance(summary, str)
+                or not (name.strip() and summary.strip())
+            ):
                 raise ValueError(f"Invalid name or summary for {key}")
             if isinstance(raw_price, bool) or not isinstance(raw_price, (str, int, float)):
                 raise ValueError(f"Invalid price for {key}")

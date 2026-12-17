@@ -10,12 +10,13 @@ import unicodedata
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
-from urllib.parse import unquote, urlsplit
+from typing import Any, NamedTuple
+from urllib.parse import SplitResult, unquote, urlsplit
 
 import yaml
 from PIL import Image, ImageFile
 from yaml.events import AliasEvent
+from yaml.nodes import MappingNode, Node
 
 from fairwarn.config import (
     MAX_BRAND_BYTES,
@@ -49,17 +50,17 @@ _DEFAULT_CTA = "Contact agency"
 class _FlatLoader(yaml.SafeLoader):
     """SafeLoader that only accepts anchor-free core-schema YAML."""
 
-    def compose_node(self, parent, index):
+    def compose_node(self, parent: Node | None, index: Any) -> Node:
         if self.check_event(AliasEvent):
             raise yaml.YAMLError("aliases are not allowed")
-        if self.peek_event().anchor is not None:
+        if self.peek_event().anchor is not None:  # type: ignore[no-untyped-call]
             raise yaml.YAMLError("anchors are not allowed")
         node = super().compose_node(parent, index)
-        if not node.tag.startswith("tag:yaml.org,2002:"):
+        if node is None or not node.tag.startswith("tag:yaml.org,2002:"):
             raise yaml.YAMLError("custom tags are not allowed")
         return node
 
-    def construct_mapping(self, node, deep=False):
+    def construct_mapping(self, node: MappingNode, deep: bool = False) -> dict[Any, Any]:
         seen = set()
         for key_node, _ in node.value:
             if key_node.tag == "tag:yaml.org,2002:merge":
@@ -103,8 +104,8 @@ def load_brand_inputs(path: Path) -> BrandInputs:
     dir_fd = _open_directory(path.parent, path)
     try:
         fields, yaml_identity = _parse_fields(path, dir_fd)
-        paths = (path,)
-        identities = (yaml_identity,)
+        paths: tuple[Path, ...] = (path,)
+        identities: tuple[tuple[int, int], ...] = (yaml_identity,)
         logo_data_url = None
         if fields.logo_path is not None:
             logo_input = _resolved_logo_path(path.parent, fields.logo_path, path)
@@ -153,7 +154,7 @@ def _parse_fields(path: Path, dir_fd: int) -> tuple[_Fields, tuple[int, int]]:
     return _Fields(name, contact_url, cta_label, logo_path, footer_text), identity
 
 
-def _load_mapping(path: Path, dir_fd: int) -> tuple[dict, tuple[int, int]]:
+def _load_mapping(path: Path, dir_fd: int) -> tuple[dict[object, object], tuple[int, int]]:
     source, identity = _read_bounded_source(path, MAX_BRAND_BYTES, "brand file", dir_fd=dir_fd)
     try:
         data = yaml.load(source, Loader=_FlatLoader)
@@ -198,7 +199,7 @@ def _read_bounded_source(
     return text, identity
 
 
-def _field_string(data: dict, key: str, path: Path, limit: int) -> str | None:
+def _field_string(data: dict[object, object], key: str, path: Path, limit: int) -> str | None:
     if key not in data:
         return None
     value = data[key]
@@ -257,7 +258,7 @@ def _validate_contact_url(value: str | None, path: Path) -> str | None:
     return value
 
 
-def _validate_mailto(value: str, parts, path: Path) -> str:
+def _validate_mailto(value: str, parts: SplitResult, path: Path) -> str:
     if "%" in value or "?" in value or "#" in value:
         raise BrandError(f"Invalid brand file {path}: contact_url mailto link is too complex")
     address = parts.path

@@ -4,6 +4,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 from fairwarn import __version__
 from fairwarn.ai import (
@@ -13,11 +14,11 @@ from fairwarn.ai import (
     request_ai,
 )
 from fairwarn.branding import BrandInputs, BrandProfile, load_brand_inputs
-from fairwarn.checks.registry import ACTIVE_REVISIONS, evaluate_checks
+from fairwarn.checks.registry import ACTIVE_REVISIONS, evaluate_checks, load_catalog
 from fairwarn.collector import collect_snapshot
 from fairwarn.comparison import compare_reports, requested_key, requested_target_key
 from fairwarn.errors import AiUnavailableError, FairwarnError, ReportInputError
-from fairwarn.models import SEVERITY_RANK, ScanReport
+from fairwarn.models import SEVERITY_RANK, Finding, PriceCard, ScanReport, Severity
 from fairwarn.output import write_report
 from fairwarn.outreach import write_outreach
 from fairwarn.pricing import build_quote, load_price_card
@@ -105,9 +106,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _run_diff(args: argparse.Namespace) -> int:
     if args.format == "json" and args.brand is not None:
         raise FairwarnError("--brand requires --format html")
-    before = load_report(Path(args.before))
-    after = load_report(Path(args.after))
-    card = load_price_card(args.prices) if args.prices else None
+    before_path, after_path = Path(args.before), Path(args.after)
+    before, after = load_report(before_path), load_report(after_path)
+    if before_path.resolve() == after_path.resolve() or (
+        before.scanned_at_utc == after.scanned_at_utc
+        and requested_key(before) == requested_key(after)
+    ):
+        _warn("both diff inputs represent the same scan")
+    card = _load_prices(args.prices) if args.prices else None
     branded = load_brand_inputs(args.brand) if args.brand else None
     comparison = compare_reports(before, after, ACTIVE_REVISIONS)
     quote = build_quote(after.findings, card) if card else after.quote
@@ -125,7 +131,7 @@ def _run_scan(args: argparse.Namespace) -> int:
     branded = load_brand_inputs(args.brand) if args.brand else None
     brand = branded.profile if branded else None
     baseline = load_report(args.baseline) if args.baseline else None
-    card = load_price_card(args.prices) if args.prices else None
+    card = _load_prices(args.prices) if args.prices else None
     if baseline is not None and requested_key(baseline) != requested_target_key(args.url):
         raise ReportInputError("comparison targets differ (requested URL)")
     destination = _destination(args)
@@ -185,7 +191,7 @@ def _validate_ai_flags(args: argparse.Namespace) -> str | None:
 def _outreach_destination(
     args: argparse.Namespace, destination: str, branded: BrandInputs | None
 ) -> Path | None:
-    outreach = args.outreach_output
+    outreach: Path = args.outreach_output
     report_path = None if destination == "-" else Path(destination)
     try:
         _refuse_output_collision(
@@ -200,13 +206,25 @@ def _outreach_destination(
     return None
 
 
+def _load_prices(path: Path) -> PriceCard:
+    card = load_price_card(path)
+    valid = {check.fix_package for check in load_catalog().values()}
+    unknown = card.packages.keys() - valid
+    if unknown:
+        keys = ", ".join(repr(key) for key in sorted(unknown))
+        _warn(
+            f"unrecognized price package IDs: {keys}. Valid package IDs: {', '.join(sorted(valid))}"
+        )
+    return card
+
+
 def _warn(message: str) -> None:
     print(f"fairwarn: warning: {message}", file=sys.stderr)
 
 
 def _destination(args: argparse.Namespace) -> str:
     if args.output is not None:
-        return args.output
+        return cast(str, args.output)
     return "fairwarn-report.html" if args.format == "html" else "-"
 
 
@@ -236,7 +254,7 @@ def _render(
     return render_json(report)
 
 
-def _breached(findings: Sequence, fail_on: str | None) -> bool:
+def _breached(findings: Sequence[Finding], fail_on: Severity | None) -> bool:
     return bool(
         fail_on and any(SEVERITY_RANK[f.severity] >= SEVERITY_RANK[fail_on] for f in findings)
     )

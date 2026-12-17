@@ -1,11 +1,14 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import closing
 from socket import socket
+from ssl import SSLContext
 from time import monotonic
+from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
 
 import httpcore
 import httpx
+from httpcore._backends.base import SOCKET_OPTION
 from httpcore._backends.sync import SyncStream
 
 from fairwarn.collector.net_guard import (
@@ -90,14 +93,19 @@ class _DeadlineStream(httpcore.NetworkStream):
                 raise httpcore.WriteError("Connection closed during HTTP write")
             pending = pending[sent:]
 
-    def start_tls(self, ssl_context, server_hostname=None, timeout=None) -> httpcore.NetworkStream:
+    def start_tls(
+        self,
+        ssl_context: SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
         remaining = self._remaining(timeout)
         if remaining <= 0:
             raise httpcore.ConnectTimeout("HTTP deadline expired")
         stream = self.stream.start_tls(ssl_context, server_hostname, remaining)
         return _DeadlineStream(stream, self.deadline, self.clock)
 
-    def get_extra_info(self, info: str):
+    def get_extra_info(self, info: str) -> Any:
         return self.stream.get_extra_info(info)
 
     def close(self) -> None:
@@ -118,7 +126,12 @@ class _PinnedBackend(httpcore.NetworkBackend):
         self.deadline = deadline
 
     def connect_tcp(
-        self, host: str, port: int, timeout=None, local_address=None, socket_options=None
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[SOCKET_OPTION] | None = None,
     ) -> httpcore.NetworkStream:
         remaining = self.deadline - self.clock()
         if timeout is not None:

@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from importlib.resources import files
 from types import MappingProxyType
+from typing import Any, cast, get_args
 
 import yaml
 
@@ -20,6 +21,7 @@ from fairwarn.models import (
     Citation,
     Finding,
     PassiveSnapshot,
+    Severity,
 )
 
 CHECK_MODULES: tuple[CheckFn, ...] = (
@@ -48,7 +50,7 @@ CHECK_REVISIONS: dict[str, int] = {
     "missing-referrer-policy": 1,
     "header-version-leak": 1,
     "insecure-cookie-flags": 1,
-    "mixed-content-static": 1,
+    "mixed-content-static": 2,
     "cms-version-exposure": 1,
     "missing-spf": 1,
     "invalid-spf": 1,
@@ -94,7 +96,7 @@ _CHECKS = (
     (check_email, email_coverage),
 )
 
-_SEVERITIES = frozenset({"high", "medium", "low"})
+_SEVERITIES = frozenset(get_args(Severity))
 _REQUIRED_FIELDS = (
     "title",
     "category",
@@ -159,7 +161,7 @@ def parse_check(check_id: str, entry: object) -> CheckMeta:
         id=check_id,
         title=values["title"],
         category=values["category"],
-        severity=values["severity"],
+        severity=cast(Severity, values["severity"]),
         whats_wrong=values["whats_wrong"],
         what_could_happen=values["what_could_happen"],
         fix_effort=values["fix_effort"],
@@ -168,7 +170,7 @@ def parse_check(check_id: str, entry: object) -> CheckMeta:
     )
 
 
-def parse_citations(check_id: str, entry: dict) -> tuple[Citation, ...]:
+def parse_citations(check_id: str, entry: Mapping[str, Any]) -> tuple[Citation, ...]:
     citations = []
     for item in entry.get("citations", []):
         if not isinstance(item, dict):

@@ -121,7 +121,7 @@ def build_ai_summary(report: ScanReport, business_type: str | None, *, outreach:
     warnings = {
         assessment.reason
         for assessment in (report.check_coverage or {}).values()
-        if assessment.reason in _COLLECTION_REASONS
+        if assessment.reason is not None and assessment.reason in _COLLECTION_REASONS
     }
     return AiSummary(
         requested_key(report).host,
@@ -141,6 +141,7 @@ def _endpoint(base_url: str) -> tuple[Literal["http", "https"], str, int, str, s
     parts = urlsplit(base_url)
     if not _PATH.fullmatch(parts.path) or {".", ".."}.intersection(parts.path.split("/")):
         raise AiUnavailableError()
+    scheme: Literal["http", "https"]
     if parts.scheme == "http":
         local = _LOOPBACK.fullmatch(parts.netloc)
         if local is None or parts.port in (None, 0):
@@ -224,7 +225,7 @@ def _transport(
     )
 
 
-def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     items = dict(pairs)
     if len(items) != len(pairs):
         raise AiUnavailableError()
@@ -263,7 +264,7 @@ def _validate_text(value: object, limit: int, key: str | None) -> str:
     return value
 
 
-def _parse_response(body: bytes, *, outreach: bool, key: str | None) -> AiText:
+def _parse_response(body: bytes | bytearray, *, outreach: bool, key: str | None) -> AiText:
     envelope = _decode_json(body.decode("utf-8"))
     choices = envelope.get("choices") if isinstance(envelope, dict) else None
     if not isinstance(choices, list) or len(choices) != 1:

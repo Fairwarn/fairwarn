@@ -193,6 +193,22 @@ def test_html_renders_comparison_with_labels_and_escaping():
     assert "state-could_not_verify" in html and "state-new" in html
 
 
+def test_html_renders_empty_comparison_and_quote_without_tables():
+    base = schema_two_report()
+    html = render_html(
+        replace(
+            base,
+            findings=(),
+            comparison=replace(base.comparison, entries=()),
+            quote=QuoteSummary("USD", (), Decimal(0), False),
+        )
+    )
+    assert "<p>No changes between scans.</p>" in html
+    assert "<p>No fix packages to quote.</p>" in html
+    assert '<table aria-labelledby="comparison-title">' not in html
+    assert '<table aria-labelledby="quote-title">' not in html
+
+
 def test_html_omits_comparison_without_one():
     assert "What changed" not in render_html(report())
 

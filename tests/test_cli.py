@@ -195,6 +195,61 @@ def test_diff_json_reports_comparison_entries(capsys):
     assert entries["missing-hsts"]["reason"] == "legacy_after_no_coverage"
 
 
+@pytest.mark.parametrize("same_path", [True, False])
+def test_diff_warns_when_inputs_represent_same_scan(same_path, capsys, tmp_path):
+    before = FIXTURES / "v0.1.1-after.json"
+    after = tmp_path / "after.json"
+    if same_path:
+        after.symlink_to(before)
+    else:
+        copied = json.loads(before.read_text(encoding="utf-8"))
+        copied["target_url"] = "https://EXAMPLE.COM/"
+        after.write_text(json.dumps(copied), encoding="utf-8")
+
+    assert main(["diff", str(before), str(after), "--format", "json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == [
+        "fairwarn: warning: both diff inputs represent the same scan"
+    ]
+    entries = json.loads(captured.out)["comparison"]["entries"]
+    assert [(entry["id"], entry["state"]) for entry in entries] == [("missing-csp", "remaining")]
+
+
+@pytest.mark.parametrize("command", ["scan", "diff"])
+def test_unknown_price_packages_warn_and_preserve_quote(command, monkeypatch, capsys, tmp_path):
+    import fairwarn.cli as cli
+
+    if command == "scan":
+        monkeypatch.setattr(cli, "collect_snapshot", lambda url: mocked_scan_snapshot())
+        args = ["scan", "example.com", "--fail-on", "low"]
+        expected_exit = 1
+    else:
+        args = [
+            "diff",
+            str(FIXTURES / "v0.1.1-before.json"),
+            str(FIXTURES / "v0.1.1-after.json"),
+        ]
+        expected_exit = 0
+
+    prices = tmp_path / "prices.yaml"
+    prices.write_text(
+        "currency: USD\npackages:\n"
+        "  typo-two: {name: Two, summary: Misspelled ID, price: 20}\n"
+        "  typo-one: {name: One, summary: Misspelled ID, price: 10}\n",
+        encoding="utf-8",
+    )
+
+    assert main([*args, "--prices", str(prices), "--output", "-"]) == expected_exit
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == [
+        "fairwarn: warning: unrecognized price package IDs: 'typo-one', 'typo-two'. "
+        "Valid package IDs: cms-hardening, email-auth, security-headers, server-hardening, "
+        "tls-hardening"
+    ]
+    assert "Quote on request" in captured.out
+    assert "Misspelled ID" not in captured.out
+
+
 def test_diff_exit_codes_follow_after_findings(capsys):
     argv = [
         "diff",

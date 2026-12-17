@@ -585,7 +585,7 @@ def test_cookie_evidence_lists_offending_cookies():
 
 def test_mixed_content_evidence_and_clean_variants():
     page = (
-        '<html><head><link href="http://css.example/a.css"></head><body>'
+        '<html><head><link rel="stylesheet" href="http://css.example/a.css"></head><body>'
         '<script src="https://cdn.example/b.js"></script>'
         '<img src="http://pix.example/c.gif">'
         '<iframe src="//frames.example/d"></iframe></body></html>'
@@ -600,6 +600,42 @@ def test_mixed_content_evidence_and_clean_variants():
     )
     assert run_all_checks(snapshot(https=https(body_text=clean))) == ()
     assert run_all_checks(snapshot(https=https(final_url=f"http://{HOST}/", body_text=page))) == ()
+
+
+@pytest.mark.parametrize(
+    ("rel", "expected"),
+    [
+        ("profile", False),
+        ("", False),
+        ("stylesheet", True),
+        ("  SHORTCUT\tIcon  ", True),
+    ],
+)
+def test_mixed_content_link_requires_fetchable_relation(rel, expected):
+    url = "http://css.example/a.css" if expected else "http://gmpg.org/xfn/11"
+    body = f'<link rel="{rel}" href="{url}">'
+    run = evaluate_checks(snapshot(https=https(body_text=body)))
+
+    assert ids(run.findings) == (["mixed-content-static"] if expected else [])
+    assert run.check_coverage["mixed-content-static"].revision == 2
+    if expected:
+        assert run.findings[0].evidence == f"link: {url}"
+
+
+def test_catalog_describes_referrer_defaults_and_receiver_dmarc_policy():
+    catalog = load_catalog()
+    referrer = catalog["missing-referrer-policy"]
+    assert "browsers use their own defaults" in referrer.what_could_happen
+    assert "strict-origin-when-cross-origin" in referrer.what_could_happen
+    assert "still sends the site origin" in referrer.what_could_happen
+    assert "may send full paths and query parameters" in referrer.what_could_happen
+
+    dmarc = catalog["weak-dmarc"]
+    assert "p=none" in dmarc.whats_wrong
+    assert "no DMARC-based rejection or quarantine" in dmarc.whats_wrong
+    assert "each receiver's local policy" in dmarc.whats_wrong
+    assert "deliver failing mail" not in dmarc.whats_wrong
+    assert "reviewing the reports" not in dmarc.fix_effort
 
 
 def test_cms_version_exposure_triggers():
@@ -975,10 +1011,15 @@ def test_unparseable_hsts_skips_the_weak_hsts_absence_claim():
     assert run.check_coverage["weak-hsts"] == CheckAssessment(1, "skipped", "unparseable_hsts")
 
 
+_EXPECTED_REVISED_CHECKS = {"mixed-content-static": 2}
+
+
 def test_http_fallback_homepage_keeps_header_checks_but_not_hsts():
     run = evaluate_checks(snapshot(https=BROKEN_HTTPS, http_probe=HTTP_FALLBACK, tls=None))
     for check_id in ("missing-hsts", "weak-hsts", "mixed-content-static"):
-        assert run.check_coverage[check_id] == CheckAssessment(1, "skipped", "non_https")
+        assert run.check_coverage[check_id] == CheckAssessment(
+            _EXPECTED_REVISED_CHECKS.get(check_id, 1), "skipped", "non_https"
+        )
     # The bare fallback probe carries no body, so page checks stay unassessed.
     for check_id in page.PAGE_CHECK_IDS:
         assert run.check_coverage[check_id].status == "skipped"
@@ -1016,7 +1057,9 @@ def test_blocked_homepage_reports_homepage_blocked():
         *leaks.LEAK_CHECK_IDS,
         *page.PAGE_CHECK_IDS,
     ):
-        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "homepage_blocked")
+        assert run.check_coverage[check_id] == CheckAssessment(
+            _EXPECTED_REVISED_CHECKS.get(check_id, 1), "error", "homepage_blocked"
+        )
 
 
 def test_redirect_limited_probe_reports_redirect_limit():
@@ -1043,7 +1086,9 @@ def test_truncated_body_skips_page_checks_but_not_header_checks():
     truncated = https(body_text="<html>", body_truncated=True)
     run = evaluate_checks(snapshot(https=truncated))
     for check_id in page.PAGE_CHECK_IDS:
-        assert run.check_coverage[check_id] == CheckAssessment(1, "skipped", "truncated_body")
+        assert run.check_coverage[check_id] == CheckAssessment(
+            _EXPECTED_REVISED_CHECKS.get(check_id, 1), "skipped", "truncated_body"
+        )
     assert run.check_coverage["missing-csp"].status == "assessed"
     assert run.check_coverage["insecure-cookie-flags"].status == "assessed"
 
@@ -1051,7 +1096,9 @@ def test_truncated_body_skips_page_checks_but_not_header_checks():
 def test_empty_body_skips_page_checks():
     run = evaluate_checks(snapshot(https=https(body_text="")))
     for check_id in page.PAGE_CHECK_IDS:
-        assert run.check_coverage[check_id] == CheckAssessment(1, "skipped", "empty_body")
+        assert run.check_coverage[check_id] == CheckAssessment(
+            _EXPECTED_REVISED_CHECKS.get(check_id, 1), "skipped", "empty_body"
+        )
 
 
 def test_unknown_apex_skips_email_checks():
@@ -1126,7 +1173,9 @@ def test_blocked_fallback_outranks_generic_https_failure():
         *leaks.LEAK_CHECK_IDS,
         *page.PAGE_CHECK_IDS,
     ):
-        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "homepage_blocked")
+        assert run.check_coverage[check_id] == CheckAssessment(
+            _EXPECTED_REVISED_CHECKS.get(check_id, 1), "error", "homepage_blocked"
+        )
 
 
 def test_redirect_limited_fallback_outranks_generic_https_failure():
@@ -1143,7 +1192,9 @@ def test_redirect_limited_fallback_outranks_generic_https_failure():
         *leaks.LEAK_CHECK_IDS,
         *page.PAGE_CHECK_IDS,
     ):
-        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "redirect_limit")
+        assert run.check_coverage[check_id] == CheckAssessment(
+            _EXPECTED_REVISED_CHECKS.get(check_id, 1), "error", "redirect_limit"
+        )
 
 
 def test_https_block_still_outranks_the_fallback():
@@ -1153,7 +1204,9 @@ def test_https_block_still_outranks_the_fallback():
     )
     run = evaluate_checks(snapshot(https=blocked_https, http_probe=blocked_probe, tls=None))
     for check_id in (*headers.HSTS_CHECK_IDS, *headers.HEADER_CHECK_IDS):
-        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "homepage_blocked")
+        assert run.check_coverage[check_id] == CheckAssessment(
+            _EXPECTED_REVISED_CHECKS.get(check_id, 1), "error", "homepage_blocked"
+        )
 
 
 def test_page_parse_failure_records_parse_error_without_failing_the_scan(monkeypatch):
@@ -1173,5 +1226,7 @@ def test_page_parse_failure_records_parse_error_without_failing_the_scan(monkeyp
     assert "mixed-content-static" not in emitted
     assert "cms-version-exposure" not in emitted
     for check_id in page.PAGE_CHECK_IDS:
-        assert run.check_coverage[check_id] == CheckAssessment(1, "error", "parse_error")
+        assert run.check_coverage[check_id] == CheckAssessment(
+            _EXPECTED_REVISED_CHECKS.get(check_id, 1), "error", "parse_error"
+        )
     assert run.check_coverage["missing-csp"].status == "assessed"

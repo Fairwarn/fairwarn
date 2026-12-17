@@ -6,6 +6,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import monotonic
+from typing import TypedDict, cast
 
 from fairwarn.collector.net_guard import _connect_public_ip
 from fairwarn.config import HTTP_TIMEOUT_SECONDS
@@ -14,7 +15,13 @@ from fairwarn.models import TlsInfo
 _CERT_ERROR_PREFIX = "Certificate verification failed:"
 
 
-def _decode_peer_cert(sock: ssl.SSLSocket) -> dict:
+class _PeerCertificate(TypedDict, total=False):
+    subject: tuple[tuple[tuple[str, str], ...], ...]
+    subjectAltName: tuple[tuple[str, str], ...]
+    notAfter: str
+
+
+def _decode_peer_cert(sock: ssl.SSLSocket) -> _PeerCertificate:
     # getpeercert() returns only DER bytes when verification is off.
     der = sock.getpeercert(binary_form=True)
     if der is None:
@@ -24,12 +31,14 @@ def _decode_peer_cert(sock: ssl.SSLSocket) -> dict:
         cert_path = Path(cert_file.name)
     try:
         cert_path.write_text(pem, encoding="ascii")
-        return _ssl._test_decode_cert(str(cert_path))
+        return cast(_PeerCertificate, _ssl._test_decode_cert(str(cert_path)))  # type: ignore[attr-defined]
     finally:
         cert_path.unlink()
 
 
-def _hostname_matches(host: str, alt_names: tuple, common_name: str | None) -> bool:
+def _hostname_matches(
+    host: str, alt_names: tuple[tuple[str, str], ...], common_name: str | None
+) -> bool:
     try:
         ip = ip_address(host)
     except ValueError:
@@ -63,7 +72,13 @@ def _inspect(
         sock.settimeout(remaining)
         with context.wrap_socket(sock, server_hostname=host) as secure:
             protocol = secure.version()
-            cert = secure.getpeercert() if error is None else _decode_peer_cert(secure)
+            if error is None:
+                raw_cert = secure.getpeercert()
+                if raw_cert is None:
+                    raise ValueError("Peer did not provide a certificate")
+                cert = cast(_PeerCertificate, raw_cert)
+            else:
+                cert = _decode_peer_cert(secure)
     cn = next(
         (value for group in cert.get("subject", ()) for key, value in group if key == "commonName"),
         None,
