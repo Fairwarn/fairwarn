@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 from jinja2 import Environment
 
+from fairwarn.comparison import STATE_LABELS, comparison_note
 from fairwarn.models import SEVERITY_RANK, ScanReport, sanitize_evidence
 
 
@@ -85,4 +86,6 @@ def render_html(report: ScanReport) -> str:
         counts=counts,
         takeaway=takeaway,
         covered_titles=covered_titles,
+        comparison_states=STATE_LABELS,
+        comparison_note=comparison_note,
     )

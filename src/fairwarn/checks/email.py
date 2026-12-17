@@ -2,12 +2,14 @@ import re
 from collections.abc import Mapping
 
 from fairwarn.checks import make_finding
-from fairwarn.models import PassiveSnapshot
+from fairwarn.models import CheckAssessment, PassiveSnapshot
 
 _SPF_RE = re.compile(r"v=spf1(?:\s|$)", re.IGNORECASE)
 _DMARC_RE = re.compile(r"v=DMARC1(?=$|[;\s])", re.IGNORECASE)
 _MONITORED_RE = re.compile(r"(?:^|;)\s*p=none(?=$|[;\s])", re.IGNORECASE)
 _ALL_MECHANISMS = frozenset({"-all", "~all", "?all", "+all"})
+SPF_CHECK_IDS = ("missing-spf", "invalid-spf")
+DMARC_CHECK_IDS = ("missing-dmarc", "weak-dmarc")
 
 
 def check_email(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
@@ -36,6 +38,24 @@ def check_email(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
 
 def is_spf(record: str) -> bool:
     return bool(_SPF_RE.match(record.strip()))
+
+
+def email_coverage(snapshot: PassiveSnapshot) -> dict[str, CheckAssessment]:
+    if snapshot.apex_domain is None:
+        no_apex = CheckAssessment(1, "skipped", "no_apex")
+        return {check_id: no_apex for check_id in (*SPF_CHECK_IDS, *DMARC_CHECK_IDS)}
+    errors = dict(snapshot.dns.errors)
+    if "apex_txt" in errors:
+        spf = CheckAssessment(1, "error", "dns_error")
+    else:
+        spf = CheckAssessment(1, "assessed")
+    if "dmarc_txt" in errors:
+        dmarc = CheckAssessment(1, "error", "dns_error")
+    else:
+        dmarc = CheckAssessment(1, "assessed")
+    coverage = {check_id: spf for check_id in SPF_CHECK_IDS}
+    coverage.update((check_id, dmarc) for check_id in DMARC_CHECK_IDS)
+    return coverage
 
 
 def is_dmarc(record: str) -> bool:

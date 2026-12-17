@@ -3,11 +3,12 @@ from collections.abc import Mapping
 from html.parser import HTMLParser
 from urllib.parse import parse_qsl, urlsplit
 
-from fairwarn.checks import make_finding
-from fairwarn.models import PassiveSnapshot
+from fairwarn.checks import demote_absence_claims, homepage_issue, make_finding
+from fairwarn.models import CheckAssessment, PassiveSnapshot
 
 _CMS_RE = re.compile(r"wordpress|drupal|joomla", re.IGNORECASE)
 _VERSION_RE = re.compile(r"\d+\.\d+")
+PAGE_CHECK_IDS = ("mixed-content-static", "cms-version-exposure")
 _WP_ASSET_RE = re.compile(
     r"(?:^|/)wp-includes/(?:css/.+\.css|js/(?:dist/.+|wp-[^/]+|"
     r"admin-bar|comment-reply|heartbeat|quicktags|shortcode|utils)(?:\.min)?\.js)$"
@@ -38,13 +39,25 @@ class _PageParser(HTMLParser):
             self.refs.append((tag, attributes["src"]))
 
 
+def parse_homepage(response) -> _PageParser | None:
+    """Parse the homepage body once; None marks a parse failure."""
+    parser = _PageParser()
+    try:
+        parser.feed(response.body_text)
+        parser.close()
+    except Exception:
+        return None
+    return parser
+
+
 def check_page(snapshot: PassiveSnapshot, catalog: Mapping) -> list:
     response = snapshot.homepage_response
     if response is None or not response.body_text:
         return []
-    parser = _PageParser()
-    parser.feed(response.body_text)
-    parser.close()
+    parser = parse_homepage(response)
+    if parser is None:
+        # The coverage result records error/parse_error for the failed parse.
+        return []
 
     findings = []
     if urlsplit(response.final_url or "").scheme == "https":
@@ -84,3 +97,32 @@ def is_versioned_wp_asset(url: str) -> bool:
             for name, value in parse_qsl(parts.query)
         )
     )
+
+
+def page_coverage(snapshot: PassiveSnapshot) -> dict[str, CheckAssessment]:
+    response = snapshot.homepage_response
+    if response is None:
+        reason = homepage_issue(snapshot)
+        return {check_id: CheckAssessment(1, "error", reason) for check_id in PAGE_CHECK_IDS}
+    https_page = urlsplit(response.final_url or "").scheme == "https"
+    coverage = {
+        "mixed-content-static": (
+            CheckAssessment(1, "assessed")
+            if https_page
+            else CheckAssessment(1, "skipped", "non_https")
+        ),
+        "cms-version-exposure": CheckAssessment(1, "assessed"),
+    }
+    problem = None
+    if not response.body_text:
+        problem = CheckAssessment(1, "skipped", "empty_body")
+    elif response.body_truncated:
+        problem = CheckAssessment(1, "skipped", "truncated_body")
+    elif parse_homepage(response) is None:
+        problem = CheckAssessment(1, "error", "parse_error")
+    if problem is not None:
+        return {
+            check_id: entry if entry.status == "skipped" else problem
+            for check_id, entry in coverage.items()
+        }
+    return demote_absence_claims(coverage, snapshot, response)

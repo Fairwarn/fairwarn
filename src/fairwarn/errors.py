@@ -20,3 +20,11 @@ class ScanDeadlineError(FairwarnError):
 
 class PriceCardError(FairwarnError):
     pass
+
+
+class ReportInputError(FairwarnError):
+    pass
+
+
+class CheckEvaluationError(FairwarnError):
+    pass
