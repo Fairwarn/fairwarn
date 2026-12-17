@@ -2,7 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+{% if brand and brand.logo_data_url %}
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+{% else %}
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; base-uri 'none'; form-action 'none'">
+{% endif %}
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Fairwarn passive security report</title>
 <style>
@@ -62,6 +66,21 @@ a { color: var(--link); text-underline-offset: 0.2em; }
 }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 1.25rem; font-weight: 700; }
 .brand svg { width: 40px; flex: none; }
+.brand-logo { width: 40px; height: 40px; flex: none; object-fit: contain; }
+.topbar-actions { display: flex; align-items: center; gap: 12px; }
+.agency-cta {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 16px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--link);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-decoration: none;
+}
 .brand-name, .brand-subtitle { display: block; line-height: 1.3; }
 .brand-subtitle { color: var(--ink-muted); font-size: 0.8125rem; font-weight: 500; }
 .fw-theme-input {
@@ -225,6 +244,7 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
 .state-remaining { color: light-dark(#875004, #E7B46C); }
 .state-new { color: light-dark(#A12F32, #F1A2A3); }
 .state-could_not_verify { color: var(--ink-muted); }
+.agency-footer { border-top: 1px solid var(--border); padding-block: 16px; color: var(--ink-muted); font-size: 0.875rem; }
 </style>
 </head>
 <body>
@@ -232,18 +252,27 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
 <header class="masthead">
   <div class="wrap topbar">
     <div class="brand">
+      {% if brand and brand.logo_data_url %}
+      <img class="brand-logo" src="{{ brand.logo_data_url }}" alt="{{ brand.name }} logo">
+      {% else %}
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
         <path d="M 57 34 H 220 L 178 76 H 57 A 21 21 0 0 1 57 34 Z"/>
         <rect x="36" y="107" width="112" height="42" rx="21"/>
         <rect x="36" y="180" width="60" height="42" rx="21"/>
         <circle cx="196" cy="128" r="23" fill="var(--accent)"/>
       </svg>
+      {% endif %}
       <div>
-        <span class="brand-name">Fairwarn</span>
+        <span class="brand-name">{{ brand.name if brand else 'Fairwarn' }}</span>
         <span class="brand-subtitle">Passive Security Report</span>
       </div>
     </div>
-    <label for="fw-theme" class="theme-toggle"><span class="theme-light">Light</span><span class="theme-dark">Dark</span></label>
+    <div class="topbar-actions">
+      {% if brand and brand.contact_url %}
+      <a class="agency-cta" href="{{ brand.contact_url }}" rel="noopener noreferrer">{{ brand.cta_label }}</a>
+      {% endif %}
+      <label for="fw-theme" class="theme-toggle"><span class="theme-light">Light</span><span class="theme-dark">Dark</span></label>
+    </div>
   </div>
 </header>
 <main class="wrap">
@@ -389,5 +418,8 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
     {% endif %}
   </section>
 </main>
+{% if brand and brand.footer_text %}
+<footer class="agency-footer"><div class="wrap">{{ brand.footer_text }}</div></footer>
+{% endif %}
 </body>
 </html>

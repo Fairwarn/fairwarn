@@ -100,3 +100,34 @@ an outreach path when AI is enabled. The optional draft goes into a separate new
 file after the report is written. Use an unused path because Fairwarn refuses to
 replace an existing draft. Provider and draft failures warn on stderr and leave
 the report and its scan exit status available.
+
+## Brand an HTML report
+
+```sh
+fairwarn scan https://example.com --brand studio.yaml
+fairwarn diff before.json after.json --brand studio.yaml --output changed.html
+```
+
+`--brand` works on HTML output only; `--format json --brand` exits 2 before any
+scan or file is read. The brand file is a flat UTF-8 YAML mapping:
+
+```yaml
+name: Studio Nome
+contact_url: https://studio.example/contact
+cta_label: Talk to us
+logo_path: logo.png
+footer_text: Studio Nome · Porto
+```
+
+`name` is required (100 characters at most). `contact_url` accepts only absolute
+`https://` links to a public host or `mailto:` addresses; `javascript:`, `data:`,
+and `http:` links are rejected. `cta_label` (60 characters) needs a contact URL
+and defaults to "Contact agency". `logo_path` is a relative path inside the brand
+file's directory; the logo must be a real PNG or JPEG up to 100 KiB and 1024
+pixels per axis — Fairwarn checks magic bytes and full decodes, strips metadata,
+re-encodes the pixels, and embeds them as a data URL. SVG files, animations, and
+oversized images are rejected. `footer_text` is one line of up to 240 characters.
+A brand with an embedded logo widens the report CSP to `img-src data:`; without
+one the CSP stays `img-src 'none'`. Agency text is escaped and never appears in
+JSON output or AI requests. The contact link carries `rel="noopener noreferrer"`
+and the report still loads fully offline with no JavaScript.

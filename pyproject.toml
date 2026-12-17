@@ -29,6 +29,7 @@ dependencies = [
     "publicsuffixlist",
     "jinja2",
     "pyyaml",
+    "pillow",
 ]
 
 [project.optional-dependencies]

@@ -26,6 +26,10 @@ class ReportInputError(FairwarnError):
     pass
 
 
+class BrandError(FairwarnError):
+    pass
+
+
 class CheckEvaluationError(FairwarnError):
     pass
 

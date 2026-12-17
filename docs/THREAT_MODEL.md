@@ -46,3 +46,31 @@ text and is published separately after the required report. Fairwarn uses an
 exclusive, no-follow temporary file with mode `0600` and an atomic hard link that
 fails if the destination already exists. A draft publication failure preserves
 the deterministic report and its exit status.
+
+## Agency branding
+
+A brand file is untrusted local input, read like the other local inputs:
+opened non-blocking, checked for a regular file on the descriptor, and read
+under a 16 KiB cap. YAML is safe-loaded from a single flat mapping; anchors,
+aliases, merge keys, custom tags, duplicate keys, and unknown keys are rejected.
+All agency text is trimmed, bounded, and stripped of control and bidirectional
+characters before it reaches the autoescaping template.
+
+Contact links accept only absolute HTTPS URLs on public hosts or `mailto:`
+addresses with a plain ASCII addr-spec. Credentials, whitespace, backslashes,
+malformed percent escapes, encoded controls, and non-global IP literals
+(including IPv4-mapped IPv6) are rejected. The link renders only as an escaped
+anchor with `rel="noopener noreferrer"`; Fairwarn never fetches or resolves it.
+
+The logo path must be relative and resolve inside the brand file's directory.
+Fairwarn walks every path component without following symlinks, opens the final
+component with `O_NOFOLLOW`, and requires a regular file on the descriptor under
+100 KiB. Magic bytes must match a PNG or JPEG signature and the decoder's
+format; dimensions are checked before decode (1024 pixels per axis, about one
+megapixel), animation is refused, and the file must fully decode. Pixels are
+re-encoded metadata-free with fixed settings under the same byte cap and
+embedded as the only permitted `data:image/...` source. Without a validated
+logo the CSP stays `img-src 'none'`; with one it widens to `img-src data:`.
+Agency fields and logo bytes never reach JSON output or AI requests. The report
+destination is checked against every local input, including the resolved logo,
+before any write.

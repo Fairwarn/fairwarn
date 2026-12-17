@@ -12,6 +12,7 @@ from fairwarn.ai import (
     normalize_business_type,
     request_ai,
 )
+from fairwarn.branding import BrandInputs, BrandProfile, load_brand_inputs
 from fairwarn.checks.registry import ACTIVE_REVISIONS, evaluate_checks
 from fairwarn.collector import collect_snapshot
 from fairwarn.comparison import compare_reports, requested_key, requested_target_key
@@ -63,6 +64,11 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument(
         "--outreach-output", type=Path, help="Write a new plain-text draft with --ai."
     )
+    scan.add_argument(
+        "--brand",
+        type=Path,
+        help="Agency YAML with name, contact link, optional logo and footer for HTML output.",
+    )
     diff = commands.add_parser("diff", help="Compare two saved Fairwarn JSON reports.")
     diff.add_argument("before")
     diff.add_argument("after")
@@ -70,6 +76,11 @@ def build_parser() -> argparse.ArgumentParser:
     diff.add_argument("--output")
     diff.add_argument("--prices", type=Path)
     diff.add_argument("--fail-on", choices=("low", "medium", "high"))
+    diff.add_argument(
+        "--brand",
+        type=Path,
+        help="Agency YAML with name, contact link, optional logo and footer for HTML output.",
+    )
     return parser
 
 
@@ -92,26 +103,33 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _run_diff(args: argparse.Namespace) -> int:
+    if args.format == "json" and args.brand is not None:
+        raise FairwarnError("--brand requires --format html")
     before = load_report(Path(args.before))
     after = load_report(Path(args.after))
     card = load_price_card(args.prices) if args.prices else None
+    branded = load_brand_inputs(args.brand) if args.brand else None
     comparison = compare_reports(before, after, ACTIVE_REVISIONS)
     quote = build_quote(after.findings, card) if card else after.quote
     current = replace(after, quote=quote, comparison=comparison)
     destination = _destination(args)
-    _refuse_output_collision(destination, (args.before, args.after, args.prices))
-    write_report(destination, _render(args, current))
+    _refuse_output_collision(destination, _input_paths(args, branded), branded)
+    write_report(destination, _render(args, current, brand=branded.profile if branded else None))
     return int(_breached(current.findings, args.fail_on))
 
 
 def _run_scan(args: argparse.Namespace) -> int:
+    if args.format == "json" and args.brand is not None:
+        raise FairwarnError("--brand requires --format html")
     business_type = _validate_ai_flags(args)
+    branded = load_brand_inputs(args.brand) if args.brand else None
+    brand = branded.profile if branded else None
     baseline = load_report(args.baseline) if args.baseline else None
     card = load_price_card(args.prices) if args.prices else None
     if baseline is not None and requested_key(baseline) != requested_target_key(args.url):
         raise ReportInputError("comparison targets differ (requested URL)")
     destination = _destination(args)
-    _refuse_output_collision(destination, (args.baseline, args.prices))
+    _refuse_output_collision(destination, _input_paths(args, branded), branded)
     snapshot = collect_snapshot(args.url)
     run = evaluate_checks(snapshot)
     findings = run.findings
@@ -132,7 +150,7 @@ def _run_scan(args: argparse.Namespace) -> int:
     if baseline is not None:
         comparison = compare_reports(baseline, report, ACTIVE_REVISIONS)
         report = replace(report, comparison=comparison)
-    outreach = _outreach_destination(args, destination) if args.outreach_output else None
+    outreach = _outreach_destination(args, destination, branded) if args.outreach_output else None
     ai_text = None
     if args.ai and (args.format == "html" or outreach is not None):
         try:
@@ -142,7 +160,7 @@ def _run_scan(args: argparse.Namespace) -> int:
         except AiUnavailableError as exc:
             _warn(str(exc))
     context = ai_text.business_context if ai_text is not None else None
-    write_report(destination, _render(args, report, ai_context=context))
+    write_report(destination, _render(args, report, ai_context=context, brand=brand))
     if outreach is not None and ai_text is not None and ai_text.outreach is not None:
         try:
             write_outreach(outreach, report, ai_text.outreach)
@@ -164,11 +182,15 @@ def _validate_ai_flags(args: argparse.Namespace) -> str | None:
     return None
 
 
-def _outreach_destination(args: argparse.Namespace, destination: str) -> Path | None:
+def _outreach_destination(
+    args: argparse.Namespace, destination: str, branded: BrandInputs | None
+) -> Path | None:
     outreach = args.outreach_output
     report_path = None if destination == "-" else Path(destination)
     try:
-        _refuse_output_collision(str(outreach), (args.baseline, args.prices, report_path))
+        _refuse_output_collision(
+            str(outreach), (*_input_paths(args, branded), report_path), branded
+        )
         outreach.lstat()
     except FileNotFoundError:
         return outreach
@@ -188,9 +210,29 @@ def _destination(args: argparse.Namespace) -> str:
     return "fairwarn-report.html" if args.format == "html" else "-"
 
 
-def _render(args: argparse.Namespace, report: ScanReport, *, ai_context: str | None = None) -> str:
+def _input_paths(
+    args: argparse.Namespace, branded: BrandInputs | None = None
+) -> tuple[Path | None, ...]:
+    paths = [
+        getattr(args, "baseline", None),
+        getattr(args, "before", None),
+        getattr(args, "after", None),
+        args.prices,
+    ]
+    if branded is not None:
+        paths.extend(branded.paths)
+    return tuple(paths)
+
+
+def _render(
+    args: argparse.Namespace,
+    report: ScanReport,
+    *,
+    ai_context: str | None = None,
+    brand: BrandProfile | None = None,
+) -> str:
     if args.format == "html":
-        return render_html(report, ai_context=ai_context)
+        return render_html(report, ai_context=ai_context, brand=brand)
     return render_json(report)
 
 
@@ -200,7 +242,9 @@ def _breached(findings: Sequence, fail_on: str | None) -> bool:
     )
 
 
-def _refuse_output_collision(destination: str, inputs: Sequence[Path | None]) -> None:
+def _refuse_output_collision(
+    destination: str, inputs: Sequence[Path | None], branded: BrandInputs | None = None
+) -> None:
     """Refuse a report destination that would clobber a local input file."""
     if destination == "-":
         return
@@ -220,6 +264,14 @@ def _refuse_output_collision(destination: str, inputs: Sequence[Path | None]) ->
         except OSError:
             continue
         if target_stat is not None and os.path.samestat(source_stat, target_stat):
+            raise FairwarnError(f"output {destination} would overwrite input {source}")
+    if target_stat is None or branded is None:
+        return
+    # The retained identities are the files actually read; a swapped name or a
+    # stale hard link cannot hide a collision from them.
+    target_identity = (target_stat.st_dev, target_stat.st_ino)
+    for source, identity in zip(branded.paths, branded.identities, strict=True):
+        if target_identity == identity:
             raise FairwarnError(f"output {destination} would overwrite input {source}")
 
 

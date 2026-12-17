@@ -1,12 +1,40 @@
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from importlib.resources import files
 
+from fairwarn.branding import BrandProfile
 from fairwarn.models import Citation, Finding, QuoteItem, QuoteSummary, ScanReport
 from fairwarn.render.html_report import render_html
 from fairwarn.render.json_report import render_json
+
+_CSP = re.compile(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)"')
+_NO_LOGO_CSP = (
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; "
+    "base-uri 'none'; form-action 'none'"
+)
+_LOGO_CSP = (
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+    "base-uri 'none'; form-action 'none'"
+)
+
+
+def brand(**overrides):
+    fields = {
+        "name": "Studio & Sons <2>",
+        "contact_url": 'https://studio.example/a?x=1&y=<2>&z="q"',
+        "cta_label": "<b>Talk</b> & win",
+        "logo_data_url": "data:image/png;base64,iVBORw0KGgo=",
+        "footer_text": 'Footer "quoted" & <b>text</b>',
+    }
+    fields.update(overrides)
+    return BrandProfile(**fields)
+
+
+def csp(html):
+    return _CSP.search(html).group(1)
 
 
 def report():
@@ -41,10 +69,7 @@ def test_html_escapes_and_has_no_external_assets():
     assert files("fairwarn.render.templates").joinpath("report.html.j2").is_file()
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
     assert "<script" not in html and "\u202e" not in html and "truncated" in html
-    assert (
-        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
-        "base-uri 'none'; form-action 'none'" in html
-    )
+    assert csp(html) == _NO_LOGO_CSP
     assert "<link" not in html and "<img" not in html and "javascript:" not in html
     assert 'href="https://target.example' not in html
     assert "What we didn't check" in html and "Fix package quote" not in html
@@ -221,3 +246,85 @@ def test_ai_context_is_a_separate_escaped_plain_text_section():
     assert "<a href=" not in section and "**Review**" in section
     assert render_json(base).find("Fake rating") == -1
     assert "ai-context-title" not in original
+
+
+def test_branded_report_embeds_logo_and_opens_csp_data_source():
+    html = render_html(report(), brand=brand())
+    assert csp(html) == _LOGO_CSP
+    assert (
+        '<img class="brand-logo" src="data:image/png;base64,iVBORw0KGgo=" '
+        'alt="Studio &amp; Sons &lt;2&gt; logo">' in html
+    )
+
+
+def test_brand_renders_escaped_name_cta_and_footer(tmp_path):
+    from fairwarn.branding import load_brand
+
+    source = tmp_path / "studio.yaml"
+    source.write_text(
+        "name: 'Studio & Sons <2>'\n"
+        "contact_url: 'https://studio.example/a?x=1&y=<2>&z=\"q\"'\n"
+        "cta_label: '<b>Talk</b> & win'\n"
+        "footer_text: 'Footer \"quoted\" & <b>text</b>'\n",
+        encoding="utf-8",
+    )
+    html = render_html(report(), brand=load_brand(source))
+    assert "Studio &amp; Sons &lt;2&gt;" in html and "<2>" not in html
+    assert (
+        '<a class="agency-cta" href="https://studio.example/a?x=1&amp;y=&lt;2&gt;'
+        '&amp;z=&#34;q&#34;" rel="noopener noreferrer">&lt;b&gt;Talk&lt;/b&gt; &amp; win</a>'
+        in html
+    )
+    assert "<b>Talk</b>" not in html
+    assert 'href="https://studio.example/a?x=1&y=' not in html
+    footer = html.split('<footer class="agency-footer">', 1)[1].split("</footer>", 1)[0]
+    assert "Footer &#34;quoted&#34; &amp; &lt;b&gt;text&lt;/b&gt;" in footer
+    assert "<b>" not in footer and "<script" not in html
+
+
+def test_json_renderer_never_carries_branding_fields():
+    from argparse import Namespace
+
+    from fairwarn.cli import _render
+
+    profile = brand()
+    base = report()
+    html = render_html(base, brand=profile)
+    data = json.dumps(json.loads(render_json(base)))
+    escaped = {
+        profile.name: "Studio &amp; Sons &lt;2&gt;",
+        profile.cta_label: "&lt;b&gt;Talk&lt;/b&gt; &amp; win",
+        profile.footer_text: "Footer &#34;quoted&#34; &amp; &lt;b&gt;text&lt;/b&gt;",
+        profile.contact_url: "https://studio.example/a?x=1&amp;y=&lt;2&gt;&amp;z=&#34;q&#34;",
+        profile.logo_data_url: profile.logo_data_url,
+    }
+    for raw, markup in escaped.items():
+        assert markup in html
+        assert raw not in data
+        assert markup not in data
+    # The CLI JSON branch sees the profile and still serializes the plain report.
+    assert _render(Namespace(format="json"), base, brand=profile) == render_json(base)
+
+
+def test_brand_without_logo_keeps_closed_csp_and_no_image():
+    plain = brand(logo_data_url=None)
+    html = render_html(report(), brand=plain)
+    assert csp(html) == _NO_LOGO_CSP
+    assert "<img" not in html and "data:image" not in html
+    assert "Studio &amp; Sons" in html
+
+
+def test_brand_without_contact_url_omits_cta_and_footer():
+    html = render_html(
+        report(),
+        brand=brand(contact_url=None, cta_label=None, logo_data_url=None, footer_text=None),
+    )
+    assert "Studio &amp; Sons" in html
+    assert '<a class="agency-cta"' not in html and '<footer class="agency-footer"' not in html
+    assert csp(html) == _NO_LOGO_CSP
+
+
+def test_unbranded_report_keeps_fairwarn_masthead():
+    html = render_html(report())
+    assert "Fairwarn" in html
+    assert '<a class="agency-cta"' not in html and '<footer class="agency-footer"' not in html
