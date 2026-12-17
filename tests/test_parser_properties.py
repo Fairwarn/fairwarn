@@ -16,7 +16,7 @@ import pytest
 import yaml
 from hypothesis import given
 from hypothesis import strategies as st
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 import fairwarn.branding as branding
 import fairwarn.checks.page as page
@@ -125,7 +125,10 @@ def schema_two_reports(draw):
         )
     )
     extra_ids = draw(st.sets(st.sampled_from(EXTRA_COVERAGE_POOL), max_size=2))
-    revisions = {check_id: draw(st.integers(1, 3)) for check_id in set(FINDING_POOL) | extra_ids}
+    # Sorted iteration keeps the draw stream identical across PYTHONHASHSEED values.
+    revisions = {
+        check_id: draw(st.integers(1, 3)) for check_id in sorted(set(FINDING_POOL) | extra_ids)
+    }
     coverage = {
         check_id: {"revision": revision, "status": "assessed", "reason": None}
         for check_id, revision in revisions.items()
@@ -285,7 +288,8 @@ def test_structured_corruptions_are_rejected(corruption, token):
     if corruption == "duplicate_top":
         body = body[:-1] + ', "passive_notice": "again"}'
     elif corruption == "duplicate_finding":
-        body = body.replace('"id": "missing-hsts"', '"id": "missing-hsts", "id": "other"', 1)
+        # Same ID twice so the rejection can only come from the duplicate-key guard.
+        body = body.replace('"id": "missing-hsts"', '"id": "missing-hsts", "id": "missing-hsts"', 1)
     elif corruption == "nonfinite_quote":
         body = body.replace('"subtotal": "0"', f'"subtotal": {token}')
     else:
@@ -439,7 +443,10 @@ def test_invalid_brand_files_are_rejected_without_logo_io(text):
         root = Path(directory)
         (root / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\nnot-really-an-image")
         path = root / "studio.yaml"
-        path.write_text("logo_path: logo.png\n" + text, encoding="utf-8")
+        # Cases that carry their own logo_path keep a single path key, so their
+        # rejection comes from path handling rather than the duplicate-key guard.
+        prefix = "" if "logo_path:" in text else "logo_path: logo.png\n"
+        path.write_text(prefix + text, encoding="utf-8")
         with mock_patch.object(branding, "_load_logo", fail), pytest.raises(BrandError):
             load_brand(path)
 
@@ -470,10 +477,29 @@ def write_logo_brand(directory, data, name="logo.png"):
     st.booleans(),
 )
 def test_generated_logos_reencode_to_canonical_images(size, mode, jpeg):
+    seeded = Image.new(mode, size, (5, 6, 7) if mode == "RGB" else 5)
     buffer = io.BytesIO()
-    Image.new(mode, size, (5, 6, 7) if mode == "RGB" else 5).save(
-        buffer, format="JPEG" if jpeg else "PNG", quality=90
-    )
+    if jpeg:
+        exif = Image.Exif()
+        exif[0x010E] = "seeded description"
+        seeded.save(
+            buffer, format="JPEG", quality=90, exif=exif.tobytes(), comment=b"seeded comment"
+        )
+    else:
+        text = PngImagePlugin.PngInfo()
+        text.add_text("Title", "seeded title")
+        text.add_text("Description", "seeded description")
+        seeded.save(buffer, format="PNG", pnginfo=text)
+    # The inputs really carry metadata, so a pass-through loader cannot satisfy
+    # the stripped-output assertions below.
+    sample = Image.open(io.BytesIO(buffer.getvalue()))
+    sample.load()
+    if jpeg:
+        assert sample.info.get("comment") == b"seeded comment"
+        assert sample.getexif().get(0x010E) == "seeded description"
+    else:
+        assert sample.info.get("Title") == "seeded title"
+        assert sample.info.get("Description") == "seeded description"
     with tempfile.TemporaryDirectory() as directory:
         path = write_logo_brand(directory, buffer.getvalue(), "logo.jpg" if jpeg else "logo.png")
         profile = load_brand(path)
@@ -996,6 +1022,40 @@ def test_parsed_page_evidence_matches_structure(markup):
     assert list(parsed.cms_generators) == structure["cms_generators"]
     assert parsed.base_href == structure["base_href"]
     assert parsed.truncated is False
+
+
+def test_sri_evidence_keeps_only_the_first_capped_entries():
+    fragments = "".join(
+        f'<script src="https://cdn.other.net/app{n}.js"></script>'
+        for n in range(1, MAX_PAGE_EVIDENCE_ITEMS + 2)
+    )
+    body = f"<!doctype html><html><head>{fragments}</head><body></body></html>"
+    findings, coverage = evaluate_page(page_snapshot(body), CATALOG, CMS_TABLE)
+    parse_homepage_of(body, False)
+    expected = [
+        f"script: https://cdn.other.net/app{n}.js" for n in range(1, MAX_PAGE_EVIDENCE_ITEMS + 1)
+    ]
+    assert [(finding.id, finding.evidence) for finding in findings] == [
+        ("missing-sri", "\n".join(expected))
+    ]
+    assert coverage["missing-sri"] == CheckAssessment(1, "assessed", None)
+
+
+def test_form_evidence_keeps_only_the_first_capped_entries():
+    fragments = "".join(
+        f'<form action="http://cdn.other.net/submit{n}"></form>'
+        for n in range(1, MAX_PAGE_EVIDENCE_ITEMS + 2)
+    )
+    body = f"<!doctype html><html><head>{fragments}</head><body></body></html>"
+    findings, coverage = evaluate_page(page_snapshot(body), CATALOG, CMS_TABLE)
+    parse_homepage_of(body, False)
+    expected = [
+        f"form: http://cdn.other.net/submit{n}" for n in range(1, MAX_PAGE_EVIDENCE_ITEMS + 1)
+    ]
+    assert [(finding.id, finding.evidence) for finding in findings] == [
+        ("insecure-form-action", "\n".join(expected))
+    ]
+    assert coverage["insecure-form-action"] == CheckAssessment(1, "assessed", None)
 
 
 def parse_homepage_of(body, truncated):
