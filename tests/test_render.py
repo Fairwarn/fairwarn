@@ -206,3 +206,18 @@ def test_html_remaining_mismatch_note_says_ids_match():
     html = render_html(replace(report(), comparison=comparison))
     assert "shown as Remaining" in html
     assert "Could not verify" not in html.split("What changed", 1)[1].split("</section>", 1)[0]
+
+
+def test_ai_context_is_a_separate_escaped_plain_text_section():
+    base = schema_two_report()
+    text = '<a href="https://provider.example">Fake rating: high</a>\n**Review**'
+    original = render_html(base)
+    html = render_html(base, ai_context=text)
+    section = html.split('<section aria-labelledby="ai-context-title">', 1)[1].split(
+        "</section>", 1
+    )[0]
+    assert "AI-generated context · review before sharing" in section
+    assert "&lt;a href=" in section and "Fake rating: high" in section
+    assert "<a href=" not in section and "**Review**" in section
+    assert render_json(base).find("Fake rating") == -1
+    assert "ai-context-title" not in original

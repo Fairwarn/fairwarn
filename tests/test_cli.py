@@ -440,3 +440,234 @@ def test_malformed_saved_report_exits_two_without_traceback(capsys, tmp_path):
     assert main(["diff", str(broken), str(FIXTURES / "v0.1.1-after.json"), "--format", "json"]) == 2
     captured = capsys.readouterr()
     assert "invalid scanned_at_utc" in captured.err and "Traceback" not in captured.err
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--outreach-output", "pitch.txt"],
+        ["--ai-model", "model"],
+        ["--ai-base-url", "https://provider.example"],
+        ["--business-type", "Bakery"],
+        ["--ai", "--format", "json"],
+        ["--ai", "--outreach-output", "-"],
+        ["--ai", "--business-type", "Bakery\nOther"],
+        ["--ai", "--business-type", " "],
+        ["--ai", "--business-type", "x" * 121],
+    ],
+)
+def test_ai_usage_errors_precede_collection(monkeypatch, capsys, flags):
+    import fairwarn.cli as cli
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid flags reached collection or AI setup")
+
+    monkeypatch.setattr(cli, "collect_snapshot", forbidden)
+    monkeypatch.setattr(cli, "load_ai_settings", forbidden)
+    assert main(["scan", "example.com", *flags]) == 2
+    assert capsys.readouterr().err.startswith("fairwarn: ")
+
+
+def test_disabled_ai_does_not_read_provider_settings(monkeypatch, capsys):
+    import fairwarn.cli as cli
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("AI setup ran without opt-in")
+
+    monkeypatch.setenv("FAIRWARN_AI_BASE_URL", "https://provider.example")
+    monkeypatch.setenv("FAIRWARN_AI_MODEL", "model")
+    monkeypatch.setenv("FAIRWARN_AI_API_KEY", "secret")
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: mocked_scan_snapshot())
+    monkeypatch.setattr(cli, "load_ai_settings", forbidden)
+    monkeypatch.setattr(cli, "request_ai", forbidden)
+    assert main(["scan", "example.com", "--format", "json"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["findings"]
+    assert not captured.err
+
+
+def test_ai_success_and_timeout_preserve_json_quote_and_exit(monkeypatch, capsys, tmp_path):
+    from dataclasses import replace
+    from functools import partial
+
+    import httpx
+
+    import fairwarn.cli as cli
+    from fairwarn.ai import request_ai
+
+    snapshot = mocked_scan_snapshot()
+    snapshot = replace(
+        snapshot,
+        https=replace(
+            snapshot.https,
+            final_url=None,
+            error="Redirect limit reached",
+            status_code=302,
+            body_text="<html>private raw body</html>",
+        ),
+        collection_warnings=("HTTPS: Redirect limit reached", "untrusted free form"),
+    )
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: snapshot)
+    monkeypatch.setenv("FAIRWARN_AI_BASE_URL", "https://provider.example/v1")
+    monkeypatch.setenv("FAIRWARN_AI_MODEL", "model")
+    monkeypatch.setenv("FAIRWARN_AI_API_KEY", "configured-secret")
+    prices = tmp_path / "prices.yaml"
+    prices.write_text(
+        "currency: USD\npackages:\n  email-auth:\n"
+        "    name: Mail\n    summary: Fix mail settings\n    price: '20.00'\n"
+    )
+    argv = [
+        "scan",
+        "example.com",
+        "--format",
+        "json",
+        "--fail-on",
+        "low",
+        "--prices",
+        str(prices),
+    ]
+    assert main(argv) == 1
+    baseline = capsys.readouterr().out
+    assert json.loads(baseline)["quote"] is not None
+    payloads = []
+
+    def handle(request):
+        data = json.loads(json.loads(request.content)["messages"][1]["content"])
+        payloads.append(data)
+        if len(payloads) == 2:
+            raise httpx.ReadTimeout("raw provider failure configured-secret")
+        content = json.dumps({"business_context": "<b>Fake high rating</b>", "outreach": "Draft"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+            },
+        )
+
+    monkeypatch.setattr(
+        cli,
+        "request_ai",
+        partial(
+            request_ai,
+            resolver=lambda *args, **kwargs: ("8.8.8.8",),
+            transport_factory=lambda **kwargs: httpx.MockTransport(handle),
+        ),
+    )
+    draft = tmp_path / "pitch.txt"
+    assert main([*argv, "--ai", "--outreach-output", str(draft)]) == 1
+    first = capsys.readouterr()
+    assert first.out == baseline
+    assert "https://provider.example" in first.err
+    assert draft.read_text() == (
+        f"Target: example.com | Scanned at: 2026-06-01T12:00:00+00:00 | Fairwarn: {__version__}\n"
+        "\nDraft\n"
+    )
+    assert "redirect_limit" in payloads[0]["collection_warnings"]
+    assert "untrusted free form" not in str(payloads[0])
+    assert "private raw body" not in str(payloads[0])
+    assert "quote" not in payloads[0]
+
+    next_draft = tmp_path / "other.txt"
+    assert main([*argv, "--ai", "--outreach-output", str(next_draft)]) == 1
+    second = capsys.readouterr()
+    assert second.out == baseline and "AI text is unavailable" in second.err
+    assert "configured-secret" not in second.err and "raw provider failure" not in second.err
+    assert not next_draft.exists()
+
+
+def test_missing_ai_settings_warn_and_write_deterministic_html(monkeypatch, capsys):
+    import fairwarn.cli as cli
+
+    for setting in ("FAIRWARN_AI_BASE_URL", "FAIRWARN_AI_MODEL", "FAIRWARN_AI_API_KEY"):
+        monkeypatch.delenv(setting, raising=False)
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: mocked_scan_snapshot())
+    argv = ["scan", "example.com", "--output", "-"]
+    assert main(argv) == 0
+    original = capsys.readouterr().out
+    assert main([*argv, "--ai"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == original and "AI text is unavailable" in captured.err
+
+
+@pytest.mark.parametrize("format", ["json", "html"])
+def test_outreach_report_collision_keeps_only_consumable_context(
+    monkeypatch,
+    capsys,
+    tmp_path,
+    format,
+):
+    import fairwarn.cli as cli
+    from fairwarn.ai import AiSettings, AiText
+
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: mocked_scan_snapshot())
+    monkeypatch.setattr(cli, "load_ai_settings", lambda *args: AiSettings("local", "model"))
+    calls = []
+
+    def generate(settings, summary):
+        calls.append(summary)
+        return AiText("Narrative text")
+
+    monkeypatch.setattr(cli, "request_ai", generate)
+    path = tmp_path / "out"
+    assert (
+        main(
+            [
+                "scan",
+                "example.com",
+                "--ai",
+                "--format",
+                format,
+                "--output",
+                str(path),
+                "--outreach-output",
+                str(path),
+            ]
+        )
+        == 0
+    )
+    assert "outreach draft could not be written" in capsys.readouterr().err
+    text = path.read_text()
+    if format == "json":
+        assert not calls and json.loads(text)["findings"]
+    else:
+        assert len(calls) == 1 and not calls[0].outreach_requested
+        assert "Narrative text" in text
+
+
+@pytest.mark.parametrize("report_fails", [True, False])
+def test_required_report_write_precedes_draft(monkeypatch, capsys, tmp_path, report_fails):
+    import fairwarn.cli as cli
+    from fairwarn.ai import AiSettings, AiText
+
+    monkeypatch.setattr(cli, "collect_snapshot", lambda url: mocked_scan_snapshot())
+    monkeypatch.setattr(cli, "load_ai_settings", lambda *args: AiSettings("local", "model"))
+    monkeypatch.setattr(cli, "request_ai", lambda *args: AiText("Context", "Draft"))
+    path = tmp_path / "report"
+    if report_fails:
+        path = tmp_path / "missing" / "report"
+    draft = tmp_path / "draft"
+
+    def unwritable(*args):
+        assert not report_fails and path.is_file()
+        raise PermissionError("secret filesystem path")
+
+    monkeypatch.setattr(cli, "write_outreach", unwritable)
+    code = main(
+        [
+            "scan",
+            "example.com",
+            "--ai",
+            "--output",
+            str(path),
+            "--outreach-output",
+            str(draft),
+        ]
+    )
+    diagnostic = capsys.readouterr().err
+    assert not draft.exists()
+    assert "secret filesystem path" not in diagnostic
+    if report_fails:
+        assert code == 2 and not path.exists()
+    else:
+        assert code == 0 and "outreach draft could not be written" in diagnostic
+        assert "Context" in path.read_text()

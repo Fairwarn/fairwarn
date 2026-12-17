@@ -76,3 +76,27 @@ whose comparison state is uncertain.
 
 Reports before 0.2 load as before: same fields, no schema or coverage keys. A diff of
 two such reports adds only the `comparison` block to the later report's JSON.
+
+## Add AI context or draft outreach
+
+AI is off by default. Opt in with `scan --ai` to send the target host, deterministic
+finding summary, collection warning codes, and optional `--business-type` to your
+OpenAI-compatible provider. Review the generated text before sharing it.
+
+Set `FAIRWARN_AI_BASE_URL` (for example, `https://api.openai.com/v1`) and
+`FAIRWARN_AI_MODEL`. `--ai-base-url` and `--ai-model` override those two settings.
+For HTTPS providers, set `FAIRWARN_AI_API_KEY` in the environment. Local Ollama or
+LM Studio must listen on IPv4 `127.0.0.1`. Use an HTTP base URL with an explicit
+port, for example `http://127.0.0.1:11434/v1` for Ollama. Local HTTP omits the key.
+
+```sh
+fairwarn scan https://example.com --ai --business-type "Bakery"
+fairwarn scan https://example.com --ai --outreach-output pitch.txt
+fairwarn scan https://example.com --format json --ai --outreach-output pitch.txt
+```
+
+HTML labels the generated business context. JSON stays deterministic and requires
+an outreach path when AI is enabled. The optional draft goes into a separate new
+file after the report is written. Use an unused path because Fairwarn refuses to
+replace an existing draft. Provider and draft failures warn on stderr and leave
+the report and its scan exit status available.
