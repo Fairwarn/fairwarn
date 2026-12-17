@@ -1,0 +1,75 @@
+# Changelog
+
+All notable changes to Fairwarn are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
+follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.3.0]
+
+### Added
+
+- Six passive checks: CAA records at the queried host, DNSKEY presence on the
+  registrable name, missing Permissions-Policy headers, third-party scripts and
+  stylesheets without integrity metadata, HTTP form actions on HTTPS pages, and
+  an offline CMS version table that flags outdated or end-of-life generator
+  declarations. Reports now show which checks could not complete instead of
+  staying silent. (#6)
+- `fairwarn batch` scans a local list of sites into one output directory with a
+  report per target, a summary index, bounded concurrency and per-destination
+  pacing. (#7)
+- `--format pdf` for scan and diff behind the optional `fairwarn[pdf]` extra,
+  rendered offline with the same branding and quotes as the HTML report. Core
+  installs carry no native PDF dependencies and exit 2 with an install hint when
+  PDF is requested without the extra. (#8)
+- Property tests over the saved-report, brand, cookie, header and homepage
+  parsers.
+- Dependabot updates for pip and GitHub Actions, plus a weekly `pip-audit` run
+  that covers the dev and PDF extras.
+
+## [0.2.1] - 2026-12-17
+
+### Added
+
+- mypy static type checking to `./scripts/check`.
+
+### Fixed
+
+- Findings from the code audit: tighter bounds on collector responses, brand
+  files and price cards, stricter URL and header validation, and safer evidence
+  handling in the renderers.
+
+## [0.2.0] - 2026-12-17
+
+### Added
+
+- Per-check coverage and report comparison, so a saved scan can be diffed
+  against a baseline and checks that could not run are visible in the report. (#2)
+- Opt-in AI context and outreach drafts. Off by default, never changes findings. (#3)
+- Agency branding with validated logo embedding, a contact link and a report
+  footer. (#4)
+
+## [0.1.1] - 2026-12-16
+
+### Fixed
+
+- Homepage assessment and evidence gaps from the site audit: header name
+  matching, cookie flag evidence, mixed-content detection and certificate
+  expiry reporting.
+
+## [0.1.0] - 2026-12-16
+
+### Added
+
+- First release. Passive external exposure scan of a domain: TLS certificate
+  checks, security headers, cookie flags, static mixed content, CMS generator
+  exposure, and SPF and DMARC records. HTML and JSON reports with an optional
+  price card. Passive only, fully offline quality gate in `./scripts/check`.
+
+[Unreleased]: https://github.com/Fairwarn/fairwarn/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Fairwarn/fairwarn/compare/v0.2.1...v0.3.0
+[0.2.1]: https://github.com/Fairwarn/fairwarn/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/Fairwarn/fairwarn/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/Fairwarn/fairwarn/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/Fairwarn/fairwarn/releases/tag/v0.1.0
