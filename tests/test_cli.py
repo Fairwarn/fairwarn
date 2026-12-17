@@ -757,6 +757,53 @@ def test_branded_scan_renders_agency_and_json_stays_clean(monkeypatch, capsys, t
     assert "Studio Nome" not in saved.read_text(encoding="utf-8")
 
 
+def test_json_branch_with_a_supplied_brand_matches_the_unbranded_report():
+    import argparse
+
+    from fairwarn.branding import BrandProfile
+    from fairwarn.cli import _render
+    from fairwarn.render.json_report import render_json
+    from fairwarn.report_input import load_report
+
+    report = load_report(FIXTURES / "v0.1.1-after.json")
+    profile = BrandProfile(
+        name="Distinct Agency Name",
+        contact_url="https://distinct.example/contact",
+        cta_label="Distinct CTA",
+        logo_data_url="data:image/png;base64,iVBORw0KGgo=",
+        footer_text="Distinct footer line",
+    )
+    args = argparse.Namespace(format="json")
+    branded = _render(args, report, brand=profile)
+    assert branded == render_json(report)
+    for value in ("Distinct", "distinct.example", "data:image"):
+        assert value not in branded
+
+
+def test_collision_check_uses_the_identity_of_the_read_brand_files(tmp_path):
+    import os
+
+    import pytest
+
+    from fairwarn.branding import load_brand_inputs
+    from fairwarn.cli import _refuse_output_collision
+    from fairwarn.errors import FairwarnError
+
+    brand_path, _ = write_brand_files(tmp_path)
+    branded = load_brand_inputs(brand_path)
+    for source in branded.paths:
+        link = tmp_path / f"report-{source.name}"
+        os.link(source, link)
+        os.unlink(source)
+        source.write_text("replaced after the read", encoding="utf-8")
+        with pytest.raises(FairwarnError) as raised:
+            _refuse_output_collision(str(link), (brand_path,), branded)
+        assert "would overwrite input" in str(raised.value)
+    elsewhere = tmp_path / "elsewhere.html"
+    elsewhere.write_text("unrelated", encoding="utf-8")
+    _refuse_output_collision(str(elsewhere), (brand_path,), branded)
+
+
 def test_scan_invalid_brand_exits_two_before_collection(monkeypatch, capsys, tmp_path):
     import fairwarn.cli as cli
 

@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import unicodedata
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -89,6 +90,7 @@ class BrandProfile:
 class BrandInputs(NamedTuple):
     profile: BrandProfile
     paths: tuple[Path, ...]
+    identities: tuple[tuple[int, int], ...]
 
 
 def load_brand(path: Path) -> BrandProfile:
@@ -99,13 +101,15 @@ def load_brand_inputs(path: Path) -> BrandInputs:
     """Parse the brand file once and keep its exact local inputs for collision checks."""
     dir_fd = _open_directory(path.parent, path)
     try:
-        fields = _parse_fields(path, dir_fd)
+        fields, yaml_identity = _parse_fields(path, dir_fd)
         paths = (path,)
+        identities = (yaml_identity,)
         logo_data_url = None
         if fields.logo_path is not None:
             logo_input = _resolved_logo_path(path.parent, fields.logo_path, path)
-            logo_data_url = _load_logo(dir_fd, fields.logo_path, path)
+            logo_data_url, logo_identity = _load_logo(dir_fd, fields.logo_path, path)
             paths = (path, logo_input)
+            identities = (yaml_identity, logo_identity)
     finally:
         os.close(dir_fd)
     profile = BrandProfile(
@@ -115,7 +119,7 @@ def load_brand_inputs(path: Path) -> BrandInputs:
         logo_data_url,
         fields.footer_text,
     )
-    return BrandInputs(profile, paths)
+    return BrandInputs(profile, paths, identities)
 
 
 def _open_directory(directory: Path, path: Path) -> int:
@@ -127,8 +131,8 @@ def _open_directory(directory: Path, path: Path) -> int:
         raise BrandError(f"Invalid brand file {path}: {reason}") from None
 
 
-def _parse_fields(path: Path, dir_fd: int) -> _Fields:
-    data = _load_mapping(path, dir_fd)
+def _parse_fields(path: Path, dir_fd: int) -> tuple[_Fields, tuple[int, int]]:
+    data, identity = _load_mapping(path, dir_fd)
     for key in data:
         if key not in _FIELDS:
             raise BrandError(f"Invalid brand file {path}: unknown key {key}")
@@ -145,21 +149,23 @@ def _parse_fields(path: Path, dir_fd: int) -> _Fields:
         cta_label = cta_label or _DEFAULT_CTA
     logo_path = _field_string(data, "logo_path", path, MAX_LOGO_PATH_CHARS)
     footer_text = _field_string(data, "footer_text", path, MAX_FOOTER_CHARS)
-    return _Fields(name, contact_url, cta_label, logo_path, footer_text)
+    return _Fields(name, contact_url, cta_label, logo_path, footer_text), identity
 
 
-def _load_mapping(path: Path, dir_fd: int) -> dict:
-    source = _read_bounded_source(path, MAX_BRAND_BYTES, "brand file", dir_fd=dir_fd)
+def _load_mapping(path: Path, dir_fd: int) -> tuple[dict, tuple[int, int]]:
+    source, identity = _read_bounded_source(path, MAX_BRAND_BYTES, "brand file", dir_fd=dir_fd)
     try:
         data = yaml.load(source, Loader=_FlatLoader)
     except (yaml.YAMLError, TypeError, ValueError, RecursionError):
         raise BrandError(f"Invalid brand file {path}: not a flat YAML mapping") from None
     if not isinstance(data, dict):
         raise BrandError(f"Invalid brand file {path}: must be a flat YAML mapping")
-    return data
+    return data, identity
 
 
-def _read_bounded_source(path: Path, limit: int, kind: str, *, dir_fd: int | None = None) -> bytes:
+def _read_bounded_source(
+    path: Path, limit: int, kind: str, *, dir_fd: int | None = None
+) -> tuple[str, tuple[int, int]]:
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     name = path.name if dir_fd is not None else path
     try:
@@ -168,8 +174,10 @@ def _read_bounded_source(path: Path, limit: int, kind: str, *, dir_fd: int | Non
         reason = exc.strerror or "could not open file"
         raise BrandError(f"Invalid {kind} {path}: {reason}") from None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
             raise BrandError(f"Invalid {kind} {path}: not a regular file")
+        identity = (info.st_dev, info.st_ino)
         chunks: list[bytes] = []
         size = 0
         while True:
@@ -183,9 +191,10 @@ def _read_bounded_source(path: Path, limit: int, kind: str, *, dir_fd: int | Non
     finally:
         os.close(fd)
     try:
-        return b"".join(chunks).decode("utf-8")
+        text = b"".join(chunks).decode("utf-8")
     except UnicodeDecodeError:
         raise BrandError(f"Invalid {kind} {path}: file is not valid UTF-8") from None
+    return text, identity
 
 
 def _field_string(data: dict, key: str, path: Path, limit: int) -> str | None:
@@ -194,11 +203,11 @@ def _field_string(data: dict, key: str, path: Path, limit: int) -> str | None:
     value = data[key]
     if not isinstance(value, str):
         raise BrandError(f"Invalid brand file {path}: {key} must be a string")
-    value = value.strip()
-    if not value:
-        raise BrandError(f"Invalid brand file {path}: {key} must not be empty")
     if _forbidden_text(value):
         raise BrandError(f"Invalid brand file {path}: {key} contains control or bidi characters")
+    value = value.strip(" ")
+    if not value:
+        raise BrandError(f"Invalid brand file {path}: {key} must not be empty")
     if len(value) > limit:
         raise BrandError(f"Invalid brand file {path}: {key} exceeds {limit} characters")
     return value
@@ -356,13 +365,15 @@ def _resolved_logo_path(yaml_dir: Path, value: str, path: Path) -> Path:
     return target
 
 
-def _load_logo(dir_fd: int, value: str, path: Path) -> str:
+def _load_logo(dir_fd: int, value: str, path: Path) -> tuple[str, tuple[int, int]]:
     components = tuple(part for part in value.split("/") if part and part != ".")
-    data = _walk_logo(dir_fd, components, path)
-    return _validate_logo_pixels(data, path)
+    data, identity = _walk_logo(dir_fd, components, path)
+    return _validate_logo_pixels(data, path), identity
 
 
-def _walk_logo(dir_fd: int, components: tuple[str, ...], path: Path) -> bytes:
+def _walk_logo(
+    dir_fd: int, components: tuple[str, ...], path: Path
+) -> tuple[bytes, tuple[int, int]]:
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
     file_flags = (
         os.O_RDONLY
@@ -387,9 +398,10 @@ def _walk_logo(dir_fd: int, components: tuple[str, ...], path: Path) -> bytes:
             reason = exc.strerror or "could not open file"
             raise BrandError(f"Invalid brand file {path}: logo_path: {reason}") from None
         try:
-            if not stat.S_ISREG(os.fstat(logo_fd).st_mode):
+            info = os.fstat(logo_fd)
+            if not stat.S_ISREG(info.st_mode):
                 raise BrandError(f"Invalid brand file {path}: logo_path: not a regular file")
-            return _read_logo_bytes(logo_fd, path)
+            return _read_logo_bytes(logo_fd, path), (info.st_dev, info.st_ino)
         finally:
             os.close(logo_fd)
     finally:
@@ -459,6 +471,10 @@ def _validate_png_chunks(data: bytes, path: Path) -> None:
         end = offset + 12 + length
         if end > total:
             raise BrandError(f"Invalid brand file {path}: logo_path is not a complete PNG image")
+        stored = data[offset + 8 + length : end]
+        checksum = zlib.crc32(kind + data[offset + 8 : offset + 8 + length]) & 0xFFFFFFFF
+        if stored != checksum.to_bytes(4, "big"):
+            raise BrandError(f"Invalid brand file {path}: logo_path fails the PNG chunk checksum")
         if kind == b"IEND":
             if length != 0 or end != total:
                 raise BrandError(
@@ -469,15 +485,7 @@ def _validate_png_chunks(data: bytes, path: Path) -> None:
 
 
 def _reencode(image: Image.Image, fmt: str) -> bytes:
-    mode = image.mode
-    if fmt == "JPEG" or mode == "CMYK":
-        mode = "RGB"
-    elif mode in ("P", "PA"):
-        mode = "RGBA"
-    elif mode in ("RGB", "L") and "transparency" in image.info:
-        # Materialize the color key as alpha before the metadata strip drops it.
-        mode = "RGBA" if mode == "RGB" else "LA"
-    clean = image.convert(mode)
+    clean = _materialized(image, fmt)
     clean.info = {}  # the encoders copy metadata chunks from this mapping
     buffer = io.BytesIO()
     if fmt == "JPEG":
@@ -485,3 +493,27 @@ def _reencode(image: Image.Image, fmt: str) -> bytes:
     else:
         clean.save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def _materialized(image: Image.Image, fmt: str) -> Image.Image:
+    """Flatten palette and color-key transparency into real alpha channels."""
+    mode = image.mode
+    if fmt == "JPEG" or mode == "CMYK":
+        return image.convert("RGB")
+    if mode in ("P", "PA"):
+        return image.convert("RGBA")
+    if "transparency" in image.info and mode in ("RGB", "L"):
+        # Materialize the color key as alpha before the metadata strip drops it.
+        return image.convert("RGBA" if mode == "RGB" else "LA")
+    if mode == "I;16" and "transparency" in image.info:
+        return _sixteen_bit_key_alpha(image)
+    return image.convert(mode)
+
+
+def _sixteen_bit_key_alpha(image: Image.Image) -> Image.Image:
+    """Turn an I;16 color key into alpha; Pillow only honors 8-bit keys on its own."""
+    key = image.info["transparency"]
+    wide = image.convert("I")
+    gray = wide.point(bytes(value >> 8 for value in range(1 << 16)), mode="L")
+    alpha = wide.point(bytes(0 if value == key else 255 for value in range(1 << 16)), mode="L")
+    return Image.merge("LA", (gray, alpha))

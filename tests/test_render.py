@@ -283,9 +283,14 @@ def test_brand_renders_escaped_name_cta_and_footer(tmp_path):
 
 
 def test_json_renderer_never_carries_branding_fields():
+    from argparse import Namespace
+
+    from fairwarn.cli import _render
+
     profile = brand()
-    html = render_html(report(), brand=profile)
-    data = json.dumps(json.loads(render_json(report())))
+    base = report()
+    html = render_html(base, brand=profile)
+    data = json.dumps(json.loads(render_json(base)))
     escaped = {
         profile.name: "Studio &amp; Sons &lt;2&gt;",
         profile.cta_label: "&lt;b&gt;Talk&lt;/b&gt; &amp; win",
@@ -297,6 +302,8 @@ def test_json_renderer_never_carries_branding_fields():
         assert markup in html
         assert raw not in data
         assert markup not in data
+    # The CLI JSON branch sees the profile and still serializes the plain report.
+    assert _render(Namespace(format="json"), base, brand=profile) == render_json(base)
 
 
 def test_brand_without_logo_keeps_closed_csp_and_no_image():

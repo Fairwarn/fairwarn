@@ -5,6 +5,7 @@ import io
 import os
 import shutil
 import stat
+import zlib
 
 import pytest
 import yaml
@@ -31,6 +32,23 @@ def write_brand(directory, text):
     path = directory / "studio.yaml"
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def flip_chunk_crc(body: bytearray, target: bytes) -> bytearray:
+    offset = 8
+    while offset + 8 <= len(body):
+        length = int.from_bytes(body[offset : offset + 4], "big")
+        if bytes(body[offset + 4 : offset + 8]) == target:
+            body[offset + 8] ^= 0xFF
+            return body
+        offset += 12 + length
+    raise AssertionError(f"no {target} chunk to corrupt")
+
+
+def restamp_chunk_crc(body: bytearray, offset: int) -> None:
+    length = int.from_bytes(body[offset : offset + 4], "big")
+    checksum = zlib.crc32(bytes(body[offset + 4 : offset + 8 + length])) & 0xFFFFFFFF
+    body[offset + 8 + length : offset + 12 + length] = checksum.to_bytes(4, "big")
 
 
 def write_logo(directory, data, name="logo.png"):
@@ -158,6 +176,19 @@ def test_length_caps(tmp_path, field, at_limit_value, over_limit_value):
 )
 def test_control_and_bidi_characters_rejected(tmp_path, quoted):
     expect_brand_error(write_brand(tmp_path, f"name: {quoted}\n"), "control or bidi")
+
+
+@pytest.mark.parametrize(
+    "field,quoted",
+    [
+        ("name", '"\\tStudio\\n"'),
+        ("contact_url", '"\\thttps://studio.example/\\n"'),
+        ("footer_text", '"Made in Porto\\r\\n"'),
+    ],
+)
+def test_control_characters_rejected_before_trimming(tmp_path, field, quoted):
+    preamble = {"name": "", "contact_url": "name: S\n", "footer_text": "name: S\n"}[field]
+    expect_brand_error(write_brand(tmp_path, f"{preamble}{field}: {quoted}\n"), "control or bidi")
 
 
 def test_tab_in_contact_url_rejected(tmp_path):
@@ -297,6 +328,19 @@ def test_png_without_the_closing_chunk_rejected(tmp_path):
     )
 
 
+def test_corrupt_chunk_crc_rejected(tmp_path):
+    body = flip_chunk_crc(bytearray(png_bytes((64, 64))), b"IDAT")
+    write_logo(tmp_path, bytes(body), "bad-crc.png")
+    expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: bad-crc.png\n"), "checksum")
+
+
+def test_corrupt_iend_crc_rejected(tmp_path):
+    body = bytearray(png_bytes((64, 64)))
+    body[-1] ^= 0xFF  # the file ends with the four IEND CRC bytes
+    write_logo(tmp_path, bytes(body), "bad-iend.png")
+    expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: bad-iend.png\n"), "checksum")
+
+
 def test_corrupt_pixel_data_rejected_after_a_full_decode(tmp_path):
     body = bytearray(png_bytes((64, 64)))
     idat_start = len(b"\x89PNG\r\n\x1a\n") + 12 + 13  # signature + IHDR chunk
@@ -304,6 +348,7 @@ def test_corrupt_pixel_data_rejected_after_a_full_decode(tmp_path):
     data_start = idat_start + 8
     for offset in range(data_start + 2, data_start + idat_length - 2, 16):
         body[offset] ^= 0xFF
+    restamp_chunk_crc(body, idat_start)  # the checksum lies; the pixels are still corrupt
     write_logo(tmp_path, bytes(body), "broken-idat.png")
     expect_brand_error(
         write_brand(tmp_path, "name: S\nlogo_path: broken-idat.png\n"),
@@ -401,12 +446,30 @@ def test_logo_symlinked_directory_with_a_real_raster_rejected(tmp_path):
 
 
 def test_logo_symlink_outside_directory_rejected_by_containment(tmp_path):
-    (tmp_path / "outside").mkdir()
-    write_logo(tmp_path / "outside", png_bytes(), "logo.png")
+    write_logo(tmp_path.parent, png_bytes(), "logo.png")
     (tmp_path / "escape").symlink_to(tmp_path.parent, target_is_directory=True)
     expect_brand_error(
         write_brand(tmp_path, "name: S\nlogo_path: escape/logo.png\n"), "inside the brand"
     )
+
+
+def test_yaml_parent_swap_after_the_open_cannot_redirect_the_logo(tmp_path, monkeypatch):
+    import fairwarn.branding as branding
+
+    write_logo(tmp_path, png_bytes(), "logo.png")
+    original = branding._resolved_logo_path
+
+    def swap_then_resolve(yaml_dir, value, path):
+        resolved = original(yaml_dir, value, path)
+        replacement = tmp_path.parent / tmp_path.name
+        os.rename(tmp_path, tmp_path.with_name(tmp_path.name + "-moved"))
+        replacement.mkdir()
+        write_logo(replacement, jpeg_bytes(), "logo.png")
+        return resolved
+
+    monkeypatch.setattr(branding, "_resolved_logo_path", swap_then_resolve)
+    profile = load_brand(write_brand(tmp_path, "name: S\nlogo_path: logo.png\n"))
+    assert profile.logo_data_url.startswith("data:image/png;base64,")
 
 
 def test_directory_swap_before_the_walk_cannot_redirect_the_logo(tmp_path, monkeypatch):
@@ -457,23 +520,56 @@ def test_transparency_survives_the_reencode_as_alpha(tmp_path):
     assert clean.mode == "LA"
     assert clean.getpixel((0, 0))[1] == 0 and clean.getpixel((1, 1))[1] == 255
 
+    deep = io.BytesIO()
+    tone16 = Image.new("I;16", (4, 4), 65535)
+    tone16.putpixel((0, 0), 0)
+    tone16.save(deep, format="PNG", transparency=0)
+    write_logo(tmp_path, deep.getvalue(), "deep.png")
+    profile = load_brand(write_brand(tmp_path, "name: S\nlogo_path: deep.png\n"))
+    clean = Image.open(io.BytesIO(base64.b64decode(profile.logo_data_url.split(",", 1)[1])))
+    assert clean.mode == "LA"
+    assert clean.getpixel((0, 0)) == (0, 0) and clean.getpixel((1, 1)) == (255, 255)
+    assert "transparency" not in clean.info
+
+    # The 16-bit key must match exactly, not after any 8-bit rounding.
+    keyed = Image.new("I;16", (6, 1), 65535)
+    keyed.putpixel((0, 0), 1000)
+    keyed.putpixel((1, 0), 1001)
+    buffer = io.BytesIO()
+    keyed.save(buffer, format="PNG", transparency=1000)
+    write_logo(tmp_path, buffer.getvalue(), "deep-key.png")
+    profile = load_brand(write_brand(tmp_path, "name: S\nlogo_path: deep-key.png\n"))
+    clean = Image.open(io.BytesIO(base64.b64decode(profile.logo_data_url.split(",", 1)[1])))
+    assert clean.mode == "LA"
+    assert clean.getpixel((0, 0))[1] == 0
+    assert clean.getpixel((1, 0))[1] == 255 and clean.getpixel((2, 0))[1] == 255
+    assert clean.getpixel((5, 0)) == (255, 255)
+
 
 def test_oversized_logo_reads_stay_inside_the_budget(tmp_path, monkeypatch):
     import fairwarn.branding as branding
 
     body = png_bytes((600, 600))
-    write_logo(tmp_path, body + b"\x00" * (MAX_LOGO_BYTES + 1024 - len(body)))
-    reads = []
+    logo = write_logo(tmp_path, body + b"\x00" * (MAX_LOGO_BYTES + 1024 - len(body)))
+    logo_identity = (logo.stat().st_dev, logo.stat().st_ino)
+    requested: list[int] = []
+    logo_total = 0
     real_read = os.read
 
     def counted(fd, size):
-        reads.append(size)
-        return real_read(fd, size)
+        nonlocal logo_total
+        chunk = real_read(fd, size)
+        requested.append(size)
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) == logo_identity:
+            logo_total += len(chunk)
+        return chunk
 
     monkeypatch.setattr(branding.os, "read", counted)
     expect_brand_error(write_brand(tmp_path, "name: S\nlogo_path: logo.png\n"), "size limit")
-    assert reads
-    assert max(reads) <= MAX_LOGO_BYTES + 1
+    assert requested
+    assert max(requested) <= MAX_LOGO_BYTES + 1
+    assert logo_total <= MAX_LOGO_BYTES + 1
 
 
 def test_logo_must_be_regular_file(tmp_path):
@@ -490,11 +586,17 @@ def test_logo_must_be_regular_file(tmp_path):
 
 def test_brand_inputs_carry_paths_from_the_single_load(tmp_path):
     path = write_brand(tmp_path, "name: S\n")
-    assert load_brand_inputs(path).paths == (path,)
+    plain = load_brand_inputs(path)
+    assert plain.paths == (path,)
+    assert plain.identities == ((path.stat().st_dev, path.stat().st_ino),)
     logo = write_logo(tmp_path, png_bytes())
     branded = write_brand(tmp_path, "name: S\nlogo_path: logo.png\n")
     inputs = load_brand_inputs(branded)
     assert inputs.paths == (branded, logo)
+    assert inputs.identities == (
+        (branded.stat().st_dev, branded.stat().st_ino),
+        (logo.stat().st_dev, logo.stat().st_ino),
+    )
     assert os.path.samestat(logo.stat(), inputs.paths[1].stat())
     assert stat.S_ISREG(os.stat(inputs.paths[1]).st_mode)
     assert inputs.profile.logo_data_url.startswith("data:image/png;base64,")
