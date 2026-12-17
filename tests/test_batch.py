@@ -387,6 +387,74 @@ def test_batch_output_refuses_an_index_at_a_protected_input_path(tmp_path):
     assert not (out_dir / "index.html").exists()
 
 
+def test_batch_output_transient_fstat_failure_unlinks_reservation_and_closes_fds(
+    monkeypatch, tmp_path
+):
+    from fairwarn import output as output_module
+
+    out_dir = tmp_path / "reports"
+    out_dir.mkdir()
+    closed: list[int] = []
+    failing: set[int] = set()
+    real_fstat = os.fstat
+    real_close = os.close
+
+    def transient_failure(fd):
+        if fd not in failing:  # the reservation's first identity lookup fails once
+            failing.add(fd)
+            raise OSError("transient identity lookup failure")
+        return real_fstat(fd)
+
+    def tracking_close(fd):
+        closed.append(fd)
+        return real_close(fd)
+
+    monkeypatch.setattr(output_module.os, "fstat", transient_failure)
+    monkeypatch.setattr(output_module.os, "close", tracking_close)
+    with pytest.raises(OSError, match="transient identity lookup"):
+        BatchOutput(out_dir, ()).__enter__()
+    monkeypatch.undo()
+    reserved_fd = failing.pop()
+    # __exit__ never runs after a failed __enter__, so setup itself must have
+    # released both held descriptors, the reservation's among them.
+    assert len(closed) == 2 and reserved_fd in closed
+    assert not (out_dir / "index.html").exists()  # cleanup verified and dropped it
+    with BatchOutput(out_dir, ()) as retry:  # nothing blocks a later reservation
+        retry.write_index(b"<html>retry</html>")
+    assert (out_dir / "index.html").read_bytes() == b"<html>retry</html>"
+
+
+def test_batch_output_persistent_fstat_failure_still_closes_both_descriptors(monkeypatch, tmp_path):
+    from fairwarn import output as output_module
+
+    out_dir = tmp_path / "reports"
+    out_dir.mkdir()
+    closed: list[int] = []
+    failing: set[int] = set()
+    real_close = os.close
+
+    def unavailable_fstat(fd):
+        failing.add(fd)
+        raise OSError("identity lookup unavailable")
+
+    def tracking_close(fd):
+        closed.append(fd)
+        return real_close(fd)
+
+    monkeypatch.setattr(output_module.os, "fstat", unavailable_fstat)
+    monkeypatch.setattr(output_module.os, "close", tracking_close)
+    output = BatchOutput(out_dir, ())
+    with pytest.raises(OSError, match="identity lookup unavailable"):
+        output.__enter__()
+    monkeypatch.undo()
+    reserved_fd = failing.pop()
+    # Identity can never be established, so the reservation is left untouched,
+    # but both held descriptors must close regardless.
+    assert len(closed) == 2 and reserved_fd in closed
+    assert output._index_fd is None and output._dir_fd is None
+    assert (out_dir / "index.html").exists()
+
+
 def test_batch_output_refuses_fifo_at_report_name(tmp_path):
     out_dir = tmp_path / "reports"
     out_dir.mkdir()

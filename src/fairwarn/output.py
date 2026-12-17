@@ -124,12 +124,20 @@ class BatchOutput:
             reason = exc.strerror or "could not reserve index.html"
             raise FairwarnError(f"Could not reserve index.html in {self.path}: {reason}") from None
         self._index_fd = reserved
-        created = os.fstat(reserved)
-        for protected in self._protected:
-            if _identity(created) == protected.identity:
-                self._unlink_reservation()
-                self._close()
-                raise FairwarnError(f"output {_INDEX_NAME} would overwrite input {protected.path}")
+        try:
+            created = os.fstat(reserved)
+            for protected in self._protected:
+                if _identity(created) == protected.identity:
+                    raise FairwarnError(
+                        f"output {_INDEX_NAME} would overwrite input {protected.path}"
+                    )
+        except BaseException:
+            # Setup never completed, so __exit__ will not run: drop the
+            # reservation while it is still the file created, and release both
+            # descriptors even if the identity lookup stays unavailable.
+            self._unlink_reservation()
+            self._close()
+            raise
         return self
 
     def __exit__(
