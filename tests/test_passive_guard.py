@@ -120,3 +120,72 @@ def test_local_provider_transport_uses_ipv4_loopback_without_dns(monkeypatch):
     assert events[0] == ("connect", ("127.0.0.1", 1234))
     assert b"Host: localhost:1234" in events[1][1]
     assert b"Authorization:" not in events[1][1]
+
+
+def test_wave_one_stays_within_passive_dns_and_homepage_requests(monkeypatch):
+    import dns.flags
+    import dns.resolver
+    from test_collector import fake_network
+
+    from fairwarn.checks.registry import evaluate_checks
+    from fairwarn.collector import collect_snapshot
+    from fairwarn.models import TlsInfo
+
+    host = "www.example.com"
+    body = (
+        b'<meta name="generator" content="WordPress 5.8">'
+        b'<script src="https://cdn.net/resource"></script>'
+        b'<form action="http://other.net/submit"></form>'
+    )
+    homepage = (
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: "
+        + str(len(body)).encode()
+        + b"\r\n\r\n"
+        + body
+    )
+    probe = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+    network = fake_network(monkeypatch, [homepage, probe])
+    queries = []
+    resolvers = []
+
+    class Resolver:
+        def __init__(self):
+            self.edns = None
+            resolvers.append(self)
+
+        def use_edns(self, *, edns, ednsflags):
+            self.edns = (edns, ednsflags)
+
+        def resolve(self, name, kind, *, lifetime, search):
+            assert 0 < lifetime <= 5
+            assert search is False
+            queries.append((name, kind, self.edns))
+            raise dns.resolver.NoAnswer
+
+    monkeypatch.setattr(dns.resolver, "Resolver", Resolver)
+    snapshot = collect_snapshot(
+        host, tls_inspector=lambda *a, **kw: TlsInfo("TLSv1.3", None, host, (), True, None)
+    )
+    run = evaluate_checks(snapshot)
+    assert {item.id for item in run.findings} >= {
+        "missing-caa",
+        "missing-dnssec",
+        "missing-sri",
+        "missing-permissions-policy",
+        "insecure-form-action",
+    }
+    assert queries == [
+        *((host, kind, None) for kind in ("A", "AAAA", "MX", "TXT", "CAA")),
+        ("example.com", "TXT", None),
+        ("_dmarc.example.com", "TXT", None),
+        ("example.com.", "DNSKEY", (0, dns.flags.DO)),
+    ]
+    assert len(resolvers) == 2
+    assert [event for event in network if event[0] == "connect"] == [
+        ("connect", ("8.8.8.8", 443)),
+        ("connect", ("8.8.8.8", 80)),
+    ]
+    assert [event[1].split(b"\r\n", 1)[0] for event in network if event[0] == "send"] == [
+        b"GET / HTTP/1.1",
+        b"GET / HTTP/1.1",
+    ]

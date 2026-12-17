@@ -1,0 +1,13 @@
+{
+  "table_date": "2026-12-17",
+  "rows": [
+    {"product": "WordPress", "version": [5, 8], "status": "outdated", "source": "https://wordpress.org/download/releases/"},
+    {"product": "WordPress", "version": [5, 8, 1], "status": "outdated", "source": "https://wordpress.org/download/releases/"},
+    {"product": "WordPress", "version": [5, 8, 20], "status": "reference", "source": "https://wordpress.org/download/releases/"},
+    {"product": "Drupal", "version": [7], "status": "eol", "source": "https://www.drupal.org/psa-2025-01-06"},
+    {"product": "Drupal", "version": [7, 0], "status": "eol", "source": "https://www.drupal.org/psa-2025-01-06"},
+    {"product": "Joomla", "version": [3], "status": "eol", "source": "https://docs.joomla.org/Joomla%21_CMS_versions/en"},
+    {"product": "Joomla", "version": [3, 10], "status": "eol", "source": "https://docs.joomla.org/Joomla%21_CMS_versions/en"},
+    {"product": "Joomla", "version": [3, 10, 11], "status": "eol", "source": "https://docs.joomla.org/Joomla%21_CMS_versions/en"}
+  ]
+}

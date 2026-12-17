@@ -414,6 +414,16 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
       <li>{{ item }}</li>
       {% endfor %}
     </ul>
+    {% if incomplete_checks %}
+    <div class="warnings">
+      <h3>Checks that could not be assessed</h3>
+      <ul>
+        {% for title, check_id, reason in incomplete_checks %}
+        <li>{{ title }} (<code>{{ check_id }}</code>){% if reason %}. {{ reason }}{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
     {% if report.collection_warnings %}
     <div class="warnings">
       <h3>Collection warnings</h3>

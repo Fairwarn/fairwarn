@@ -6,7 +6,7 @@ from decimal import Decimal
 from importlib.resources import files
 
 from fairwarn.branding import BrandProfile
-from fairwarn.models import Citation, Finding, QuoteItem, QuoteSummary, ScanReport
+from fairwarn.models import CheckAssessment, Citation, Finding, QuoteItem, QuoteSummary, ScanReport
 from fairwarn.render.html_report import render_html
 from fairwarn.render.json_report import render_json
 
@@ -344,3 +344,29 @@ def test_unbranded_report_keeps_fairwarn_masthead():
     html = render_html(report())
     assert "Fairwarn" in html
     assert '<a class="agency-cta"' not in html and '<footer class="agency-footer"' not in html
+
+
+def test_html_shows_incomplete_coverage_without_warnings():
+    incomplete = replace(
+        report(),
+        findings=(),
+        collection_warnings=(),
+        schema_version=2,
+        check_coverage={
+            "outdated-cms": CheckAssessment(1, "skipped", "stale_cms_table"),
+            "missing-sri": CheckAssessment(1, "skipped", "unclassifiable_resource"),
+            "missing-caa": CheckAssessment(1, "assessed"),
+        },
+    )
+    html = render_html(incomplete)
+    assert "No findings in the checks that completed. Some checks could not be assessed." in html
+    assert "Third-party resource lacks integrity metadata (<code>missing-sri</code>)" in html
+    assert "An address in the markup could not be classified." in html
+    assert (
+        "Homepage declares an outdated or end-of-life CMS release (<code>outdated-cms</code>)"
+        in html
+    )
+    assert "The scan date is outside the CMS table’s assessment window." in html
+    assert html.index("<code>missing-sri</code>") < html.index("<code>outdated-cms</code>")
+    assert "missing-caa" not in html
+    assert "Collection warnings" not in html

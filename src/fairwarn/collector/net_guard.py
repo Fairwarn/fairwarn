@@ -7,13 +7,11 @@ from threading import Thread
 from typing import cast
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
-from publicsuffixlist import PublicSuffixList
-
 from fairwarn.config import ALLOWED_PORTS, DNS_TIMEOUT_SECONDS
 from fairwarn.errors import ScanInputError, ScanNetworkError, SsrfBlockedError
+from fairwarn.models import HOST_LABEL, ICANN_SUFFIXES
+from fairwarn.models import registrable_domain as registrable_domain
 
-_SUFFIXES = PublicSuffixList(accept_unknown=False, only_icann=True)
-_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII)
 _URL_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE | re.ASCII)
 
 
@@ -21,10 +19,10 @@ def extract_apex_domain(host: str) -> str | None:
     try:
         ip_address(host)
     except ValueError:
-        apex = _SUFFIXES.privatesuffix(host)
+        apex = ICANN_SUFFIXES.privatesuffix(host)
         parent = host.removeprefix("www.")
         if parent != host and apex == host and "." in parent:
-            if _SUFFIXES.publicsuffix(parent) == parent:
+            if ICANN_SUFFIXES.publicsuffix(parent) == parent:
                 return parent
         return apex
     return None
@@ -75,7 +73,7 @@ def _split_target(url: str) -> tuple[SplitResult, str, int]:
             host = host.rstrip(".").encode("idna").decode("ascii").lower()
         except UnicodeError as exc:
             raise ScanInputError("Invalid hostname") from exc
-        if len(host) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in host.split(".")):
+        if len(host) > 253 or not all(HOST_LABEL.fullmatch(label) for label in host.split(".")):
             raise ScanInputError("Invalid hostname")
     else:
         _public_ip(host)

@@ -38,6 +38,7 @@ GOOD_HEADERS = (
     ("x-content-type-options", "nosniff"),
     ("referrer-policy", "strict-origin-when-cross-origin"),
     ("server", "cloudflare"),
+    ("permissions-policy", "geolocation=()"),
 )
 GOOD_COOKIE = "sid=abc123; Secure; HttpOnly; SameSite=Lax"
 CLEAN_BODY = "<html><body><p>Hello</p></body></html>"
@@ -53,8 +54,17 @@ CLEAN_DNS = DnsRecords(
 )
 EMPTY_DNS = DnsRecords((), (), (), (), (), (), (), ())
 
+WAVE_ONE_IDS = {
+    "missing-caa",
+    "missing-dnssec",
+    "missing-permissions-policy",
+    "missing-sri",
+    "insecure-form-action",
+    "outdated-cms",
+}
 ALL_IDS = frozenset(
     {
+        *WAVE_ONE_IDS,
         "https-unavailable",
         "http-no-https-redirect",
         "tls-cert-expired",
@@ -211,6 +221,7 @@ TRIGGERS = [
             "https-unavailable",
             "missing-csp",
             "missing-framing-protection",
+            "missing-permissions-policy",
             "missing-referrer-policy",
             "missing-x-content-type-options",
         ],
@@ -238,6 +249,43 @@ TRIGGERS = [
     ("spf-without-policy", ["invalid-spf"], {"dns": LOOSE_SPF}),
     ("no-dmarc-record", ["missing-dmarc"], {"dns": NO_DMARC}),
     ("dmarc-p-none", ["weak-dmarc"], {"dns": MONITORED_DMARC}),
+    (
+        "caa-and-dnskey-nodata",
+        ["missing-caa", "missing-dnssec"],
+        {
+            "host": "www.example.com",
+            "dns": replace(CLEAN_DNS, caa_state="nodata", dnskey_state="nodata"),
+        },
+    ),
+    (
+        "permissions-policy-absent",
+        ["missing-permissions-policy"],
+        {"https": https(headers=headers_without("permissions-policy"))},
+    ),
+    (
+        "third-party-script",
+        ["missing-sri"],
+        {
+            "https": https(
+                final_url="https://www.example.com/",
+                body_text='<script src="//other.net/a"></script>',
+            )
+        },
+    ),
+    (
+        "http-form",
+        ["insecure-form-action"],
+        {"https": https(body_text='<form action="http://shop.example/send"></form>')},
+    ),
+    (
+        "eol-generator",
+        ["outdated-cms"],
+        {
+            "tls": good_tls(not_after_utc=datetime(2027, 12, 17, tzinfo=UTC)),
+            "scanned_at_utc": datetime(2026, 12, 17, tzinfo=UTC),
+            "https": https(body_text='<meta name="generator" content="Drupal 7">'),
+        },
+    ),
 ]
 
 
@@ -354,6 +402,7 @@ def test_certificate_verification_failure_routes_to_tls_cert_findings():
         "tls-cert-mismatch",
         "missing-csp",
         "missing-framing-protection",
+        "missing-permissions-policy",
         "missing-referrer-policy",
         "missing-x-content-type-options",
     ]
@@ -863,6 +912,8 @@ CHECK_SOURCES = {
     "leaks.py",
     "page.py",
     "email.py",
+    "cms.py",
+    "dns.py",
 }
 
 
@@ -929,6 +980,7 @@ def test_plain_http_homepage_gets_scheme_independent_checks(hsts):
         "missing-csp",
         "missing-framing-protection",
         "header-version-leak",
+        "missing-permissions-policy",
         "missing-referrer-policy",
         "missing-x-content-type-options",
         "cms-version-exposure",
@@ -965,7 +1017,19 @@ def test_wordpress_core_asset_version_is_detected_without_generator(path):
 
 
 def test_evaluate_checks_clean_site_assesses_every_check():
-    run = evaluate_checks(snapshot())
+    run = evaluate_checks(
+        snapshot(
+            host="www.example.com",
+            dns=replace(
+                CLEAN_DNS, caa=("0 issue example.com",), dnskey=("key",), dnskey_state="answer"
+            ),
+            tls=good_tls(not_after_utc=datetime(2027, 12, 17, tzinfo=UTC)),
+            scanned_at_utc=datetime(2026, 12, 17, tzinfo=UTC),
+            https=https(
+                body_text='<meta name="generator" name="description" content="WordPress 5.8.20">'
+            ),
+        )
+    )
     assert run.findings == ()
     assert set(run.check_coverage) == ALL_IDS
     assert list(run.check_coverage) == sorted(ALL_IDS)
@@ -1230,3 +1294,437 @@ def test_page_parse_failure_records_parse_error_without_failing_the_scan(monkeyp
             _EXPECTED_REVISED_CHECKS.get(check_id, 1), "error", "parse_error"
         )
     assert run.check_coverage["missing-csp"].status == "assessed"
+
+
+SCAN_DAY = datetime(2026, 12, 17, tzinfo=UTC)
+PUBLIC_HOME = "https://www.example.com/"
+
+
+def page_run(body, *, date=SCAN_DAY, url=PUBLIC_HOME, truncated=False):
+    return evaluate_checks(
+        snapshot(
+            scanned_at_utc=date,
+            tls=good_tls(not_after_utc=date + timedelta(days=90)),
+            https=https(final_url=url, body_text=body, body_truncated=truncated),
+        )
+    )
+
+
+def by_id(run):
+    return {item.id: item for item in run.findings}
+
+
+@pytest.mark.parametrize(
+    ("values", "missing"),
+    [((), True), (("",), True), ((" \t ", ""), True), (("", "geolocation=()"), False)],
+)
+def test_permissions_policy_uses_nonblank_case_insensitive_values(values, missing):
+    response_headers = headers_without("permissions-policy") + tuple(
+        ("PeRmIsSiOnS-PoLiCy", value) for value in values
+    )
+    run = evaluate_checks(snapshot(https=https(headers=response_headers, body_truncated=True)))
+    check = "missing-permissions-policy"
+    assert run.check_coverage[check] == CheckAssessment(1, "assessed")
+    assert (check in by_id(run)) is missing
+    if missing:
+        assert "Permissions-Policy" in by_id(run)[check].evidence
+        assert "status 200" in by_id(run)[check].evidence
+
+
+def test_new_homepage_checks_skip_mismatched_landing():
+    run = evaluate_checks(
+        snapshot(
+            https=replace(BROKEN_HTTPS, final_url=PUBLIC_HOME),
+            http_probe=replace(
+                HTTP_FALLBACK,
+                final_url="https://other.net/",
+                body_text=(
+                    '<meta name="generator" content="Drupal 7">'
+                    '<script src="https://cdn.com/file"></script>'
+                    '<form action="http://example.com/"></form>'
+                ),
+            ),
+        )
+    )
+    for check in (
+        "missing-permissions-policy",
+        "missing-sri",
+        "insecure-form-action",
+        "outdated-cms",
+    ):
+        assert run.check_coverage[check] == CheckAssessment(1, "skipped", "missing_observation")
+        assert check not in by_id(run)
+
+
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        ('<script src="https://cdn.net/s" integrity=" "></script>', "finding"),
+        ('<script src="https://cdn.net/s" integrity></script>', "finding"),
+        ('<script src="https://cdn.net/s" integrity="anything"></script>', "assessed"),
+        ('<script src="https://sub.example.com:8443/s"></script>', "assessed"),
+        ('<script src="https://WWW.EXAMPLE.COM./s"></script>', "assessed"),
+        (
+            '<script src="https://cdn.net/s" '
+            'type="APPLICATION/X-JAVASCRIPT; charset=utf-8"></script>',
+            "finding",
+        ),
+        ('<script src="//cdn.net/s" type="MoDuLe"></script>', "finding"),
+        ('<script src="//cdn.net/s" type="module;foo"></script>', "assessed"),
+        ('<script src="//cdn.net/s" type="application/json"></script>', "assessed"),
+        ('<link href="//cdn.net/s" rel="alternative&#9; StyleSheet">', "finding"),
+        ('<link href="//cdn.net/s" rel="stylesheet modulepreload">', "assessed"),
+        ('<link href="//cdn.net/s" rel="stylesheet&#160;alternative">', "assessed"),
+        ('<script src="/first" src="//cdn.net/s"></script>', "assessed"),
+        ('<link href="//cdn.net/first" href="/second" rel="stylesheet" rel="icon">', "finding"),
+        ('<script src="//cdn.net/s" integrity="" integrity="foo"></script>', "finding"),
+        ('<template><script src="//cdn.net/s"></script></template>', "assessed"),
+        ('<noscript><link href="//cdn.net/s" rel="stylesheet"></noscript>', "assessed"),
+        ('<base href="https://cdn.net/"><script src="/s"></script>', "assessed"),
+        ('<base href="https://cdn.net/"><script src="?s"></script>', "assessed"),
+        ('<base href="https://cdn.net/"><script src="#s"></script>', "assessed"),
+        (
+            '<script src="blob:https://cdn.net/s"></script><script src="data:a"></script>',
+            "assessed",
+        ),
+        ('<script src="https://192.0.2.1/s"></script>', "unclassifiable_resource"),
+        ('<script src="https://cdn.invalid/s"></script>', "unclassifiable_resource"),
+        ('<script src="https://co.uk/s"></script>', "unclassifiable_resource"),
+        ('<script src="https://cdn.net:/s"></script>', "unclassifiable_resource"),
+        ('<script src="https://cdn.net:65536/s"></script>', "unclassifiable_resource"),
+        ('<script src="https://u:p@cdn.net/s"></script>', "unclassifiable_resource"),
+        ('<script src="https://cdn.net/s&#9;x"></script>', "unclassifiable_resource"),
+        ('<script src="https://cdn.net/s\\x"></script>', "unclassifiable_resource"),
+        ('<script src="https:///s"></script>', "unclassifiable_resource"),
+        ('<script src="//[::1]junk/s"></script>', "unclassifiable_resource"),
+        ('<script src="https://cdn.invalid/s" integrity="foo"></script>', "assessed"),
+    ],
+)
+def test_sri_static_resource_scope(markup, expected):
+    run = page_run(markup)
+    if expected == "finding":
+        assert by_id(run)["missing-sri"].confidence == "confirmed"
+    else:
+        assert "missing-sri" not in by_id(run)
+    expected_entry = (
+        CheckAssessment(1, "skipped", "unclassifiable_resource")
+        if expected == "unclassifiable_resource"
+        else CheckAssessment(1, "assessed")
+    )
+    assert run.check_coverage["missing-sri"] == expected_entry
+
+
+@pytest.mark.parametrize(
+    ("base", "scheme"),
+    [
+        ('<base href="http://elsewhere.org/">', "http"),
+        ('<base href="http://example.com/" href="https://example.com/">', "http"),
+        ('<base href=""> <base href="http://elsewhere.org/">', "https"),
+        ('<base href="http://elsewhere.org:bad/">', "https"),
+        ('<base href="http:elsewhere.org/">', "https"),
+        ('<base href="data:hello">', "https"),
+        ('<template><base href="http://elsewhere.org/"></template>', "https"),
+        ('<base href="relative/path">', "https"),
+    ],
+)
+def test_sri_first_base_and_url_evidence(base, scheme):
+    run = page_run(base + '<script src=" //cdn.net/a?secret=x#fragment "></script>')
+    assert by_id(run)["missing-sri"].evidence == f"script: {scheme}://cdn.net/a"
+
+
+def test_sri_uses_landing_registrable_domain_and_idna():
+    run = page_run(
+        '<script src="//cdn.xn--bcher-kva.de/s"></script>'
+        '<link rel="stylesheet" href="//example.com/a">',
+        url="https://www.bücher.de/",
+    )
+    assert by_id(run)["missing-sri"].evidence == "link: https://example.com/a"
+    run = page_run('<script src="//cdn.net/s"></script>', url="https://127.0.0.1/")
+    assert run.check_coverage["missing-sri"].reason == "unclassifiable_resource"
+
+
+@pytest.mark.parametrize(
+    ("markup", "reason"),
+    [
+        ('<form action="/send"><button formaction="http://other.net/"></button></form>', None),
+        ('<form action="//other.net/"></form><form action></form>', None),
+        ('<form action="https://other.net/"></form><form></form>', None),
+        ('<noscript><form action="http://other.net/"></form></noscript>', None),
+        ('<form action="" action="http://other.net/"></form>', None),
+        ('<form action="http://u:p@other.net/"></form>', "unclassifiable_resource"),
+        ('<form action="http://other.net:bad/"></form>', "unclassifiable_resource"),
+        ('<form action="http://other.net/&#10;foo"></form>', "unclassifiable_resource"),
+        ('<form action="http:///send"></form>', "unclassifiable_resource"),
+    ],
+)
+def test_form_actions_require_an_explicit_well_formed_http_url(markup, reason):
+    run = page_run(markup)
+    assert "insecure-form-action" not in by_id(run)
+    assert run.check_coverage["insecure-form-action"] == CheckAssessment(
+        1, "skipped" if reason else "assessed", reason
+    )
+
+
+def test_form_evidence_is_bounded_and_keeps_source_order():
+    run = page_run(
+        '<form method="get" action="  HTTP://other.net:8080/a?token=x#fragment  "></form>'
+        '<form method="post" action="http://192.0.2.1/b"></form>'
+        '<form method="dialog" action="http://other.net/c"></form>'
+        '<form action="http://other.net/d"></form>'
+    )
+    finding = by_id(run)["insecure-form-action"]
+    assert finding.evidence.splitlines() == [
+        "form: http://other.net/a",
+        "form: http://192.0.2.1/b",
+        "form: http://other.net/c",
+    ]
+
+
+def test_truncated_page_keeps_only_supported_positive_observations(monkeypatch):
+    markup = (
+        '<script src="//cdn.net/relative"></script>'
+        '<script src="https://cdn.net/absolute"></script>'
+        '<form action="http://other.net/action"></form>'
+        '<meta name="generator" content="Joomla! 3.10.11">'
+    )
+    monkeypatch.setattr(page, "MAX_BODY_BYTES", len(markup))
+    run = page_run(markup + '<form action="http://other.net/outside"></form>')
+    findings = by_id(run)
+    assert findings["missing-sri"].evidence == "script: https://cdn.net/absolute"
+    assert findings["insecure-form-action"].evidence == "form: http://other.net/action"
+    assert "outdated-cms" not in findings
+    assert run.check_coverage["outdated-cms"].reason == "truncated_body"
+    run = page_run('<script src="//cdn.net/relative"></script>', truncated=True)
+    assert "missing-sri" not in by_id(run)
+    assert run.check_coverage["missing-sri"].reason == "truncated_body"
+    assert run.check_coverage["insecure-form-action"].reason == "truncated_body"
+
+
+def test_evaluation_parses_once_for_all_five_page_checks(monkeypatch):
+    calls = []
+    original = page._PageParser.feed
+
+    def count(parser, data):
+        calls.append(data)
+        original(parser, data)
+
+    monkeypatch.setattr(page._PageParser, "feed", count)
+    markup = (
+        '<meta name="generator" content="WordPress 5.8">'
+        '<script src="http://cdn.net/file"></script>'
+        '<form action="http://other.net/action"></form>'
+    )
+    run = page_run(markup)
+    assert calls == [markup]
+    assert by_id(run).keys() == set(page.PAGE_CHECK_IDS)
+
+
+def test_new_page_parse_failure_precedes_truncation(monkeypatch):
+    def fail(*args):
+        raise ValueError("parse failed")
+
+    monkeypatch.setattr(page._PageParser, "feed", fail)
+    run = page_run("<p>example</p>", truncated=True)
+    for check in ("missing-sri", "insecure-form-action", "outdated-cms"):
+        assert run.check_coverage[check] == CheckAssessment(1, "error", "parse_error")
+    assert run.check_coverage["mixed-content-static"].reason == "truncated_body"
+
+
+@pytest.mark.parametrize(
+    ("generators", "days", "expected"),
+    [
+        (("WordPress 5.8",), 0, "outdated"),
+        (("wOrDpReSs\t5.8.1",), 90, "outdated"),
+        (("WordPress 5.8.1",), 91, "stale_cms_table"),
+        (("WordPress 5.8.20",), 90, "reference"),
+        (("WordPress 5.8.20",), 91, "stale_cms_table"),
+        (("WordPress 5.8.20",), -1, "stale_cms_table"),
+        (("Drupal 7",), 365, "end of life"),
+        (("Drupal 7.0",), -1, "stale_cms_table"),
+        (("Drupal 7.0",), 365, "end of life"),
+        (("Joomla 3.10", " jOoMlA! 3.10 "), 365, "end of life"),
+        (("Joomla 3",), 0, "end of life"),
+        (("Joomla! 3.10.11",), 0, "end of life"),
+        (("Joomla 3.10.0",), 0, "cms_version_unassessed"),
+        (("WordPress 5.8.21",), 91, "cms_version_unassessed"),
+        (("WordPress 5.8.0",), 0, "cms_version_unassessed"),
+        (("WordPress 5",), 0, "cms_version_unassessed"),
+        (("Drupal 7", "Joomla 3"), 0, "cms_version_unassessed"),
+        (("WordPress 5.8", "WordPress 05.8"), 0, "cms_version_unassessed"),
+        (("WordPress 5.8", "WordPress 5.8-beta"), 0, "cms_version_unassessed"),
+        (("WordPress 5.8", "WordPress\n5.8"), 0, "cms_version_unassessed"),
+        (("WordPress 5.8", "WordPress plugin 5.7"), 0, "outdated"),
+        (("Plugin WordPress 5.8", "WordPress plugin 5.8"), 0, "cms_version_unassessed"),
+        ((), 91, "cms_version_unassessed"),
+    ],
+)
+def test_cms_declarations_and_freshness(generators, days, expected):
+    body = "<p>Homepage</p>" + "".join(
+        f'<meta name="generator" content="{value}">' for value in generators
+    )
+    run = page_run(body, date=SCAN_DAY + timedelta(days=days))
+    check = "outdated-cms"
+    if expected in {"outdated", "end of life", "reference"}:
+        assert run.check_coverage[check] == CheckAssessment(1, "assessed")
+        if expected == "reference":
+            assert check not in by_id(run)
+        else:
+            finding = by_id(run)[check]
+            assert finding.confidence == "likely"
+            assert (
+                f"Table dated 2026-12-17 lists it as {expected}. Source: https://"
+                in finding.evidence
+            )
+    else:
+        assert run.check_coverage[check] == CheckAssessment(1, "skipped", expected)
+        assert check not in by_id(run)
+
+
+def test_cms_exposure_asset_hints_do_not_establish_a_declaration():
+    run = page_run('<script src="/wp-includes/js/wp-util.js?ver=5.8"></script>')
+    assert "cms-version-exposure" in by_id(run)
+    assert run.check_coverage["outdated-cms"].reason == "cms_version_unassessed"
+
+
+@pytest.mark.parametrize(
+    ("state", "values", "errors", "expected"),
+    [
+        ("nodata", (), (), "finding"),
+        ("answer", ("0 issue example.net",), (), "assessed"),
+        (None, ("0 issue example.net",), (), "assessed"),
+        (None, (), (), "missing_observation"),
+        ("nxdomain", (), (), "missing_observation"),
+        ("error", (), (("caa", "SERVFAIL"),), "dns_error"),
+        ("nodata", (), (("caa", "timeout"),), "dns_error"),
+    ],
+)
+def test_caa_uses_host_scoped_observation(state, values, errors, expected):
+    run = evaluate_checks(
+        snapshot(
+            host="www.example.com",
+            dns=replace(CLEAN_DNS, caa_state=state, caa=values, errors=errors),
+            https=https(final_url="https://elsewhere.net/"),
+        )
+    )
+    check = "missing-caa"
+    if expected == "finding":
+        assert by_id(run)[check].evidence == "CAA query for www.example.com returned no CAA answer."
+    else:
+        assert check not in by_id(run)
+    assert (
+        run.check_coverage[check]
+        == {
+            "finding": CheckAssessment(1, "assessed"),
+            "assessed": CheckAssessment(1, "assessed"),
+            "missing_observation": CheckAssessment(1, "skipped", "missing_observation"),
+            "dns_error": CheckAssessment(1, "error", "dns_error"),
+        }[expected]
+    )
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        {"table_date": "20261217"},
+        {"table_date": "2026-02-30"},
+        {"unexpected": True},
+        {"rows": []},
+        {"rows": [{"product": "wordpress"}]},
+        {
+            "rows": [
+                {
+                    "product": "WordPress",
+                    "version": [True],
+                    "status": "eol",
+                    "source": "https://example.com/",
+                }
+            ]
+        },
+        {
+            "rows": [
+                {
+                    "product": "Drupal",
+                    "version": [1, 2, 3, 4],
+                    "status": "eol",
+                    "source": "https://example.com/",
+                }
+            ]
+        },
+        {
+            "rows": [
+                {
+                    "product": "Drupal",
+                    "version": [10000],
+                    "status": "eol",
+                    "source": "https://example.com/",
+                }
+            ]
+        },
+        {
+            "rows": [
+                {
+                    "product": "Drupal",
+                    "version": [7],
+                    "status": "unverified",
+                    "source": "https://example.com/",
+                }
+            ]
+        },
+        {
+            "rows": [
+                {
+                    "product": "Drupal",
+                    "version": [7],
+                    "status": "eol",
+                    "source": "http://example.com/",
+                }
+            ]
+        },
+    ],
+)
+def test_invalid_cms_table_is_a_check_evaluation_error(mutation):
+    import json
+
+    from fairwarn.checks.cms import parse_cms_table
+
+    resource = files("fairwarn.checks").joinpath("cms_versions.json")
+    content = json.loads(resource.read_bytes())
+    with pytest.raises(CheckEvaluationError):
+        parse_cms_table(json.dumps(content | mutation).encode())
+
+
+def test_cms_table_rejects_duplicates_and_oversized_input():
+    import json
+
+    from fairwarn.checks.cms import MAX_CMS_TABLE_BYTES, parse_cms_table
+
+    resource = files("fairwarn.checks").joinpath("cms_versions.json")
+    content = json.loads(resource.read_bytes())
+    content["rows"].append(content["rows"][0])
+    for raw in (
+        json.dumps(content).encode(),
+        b" " * (MAX_CMS_TABLE_BYTES + 1),
+        b'{"table_date": "2026-12-17", "table_date": "2026-12-18", "rows": []}',
+    ):
+        with pytest.raises(CheckEvaluationError):
+            parse_cms_table(raw)
+
+
+def test_new_https_only_checks_skip_plain_http_but_cms_remains_assessable():
+    run = page_run(
+        '<meta name="generator" content="Drupal 7">'
+        '<script src="https://cdn.net/s"></script>'
+        '<form action="http://other.net/submit"></form>',
+        url="http://example.com/",
+    )
+    assert "outdated-cms" in by_id(run)
+    for check in ("missing-sri", "insecure-form-action"):
+        assert check not in by_id(run)
+        assert run.check_coverage[check] == CheckAssessment(1, "skipped", "non_https")
+
+
+def test_wave_one_predicates_all_start_at_revision_one():
+    assert {check: registry.ACTIVE_REVISIONS[check] for check in WAVE_ONE_IDS} == dict.fromkeys(
+        WAVE_ONE_IDS, 1
+    )
+    assert not WAVE_ONE_IDS.intersection(registry.LEGACY_V01_REVISIONS)

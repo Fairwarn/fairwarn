@@ -1,7 +1,11 @@
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from ipaddress import ip_address
 from typing import Literal, get_args
+
+from publicsuffixlist import PublicSuffixList
 
 from fairwarn.config import MAX_EVIDENCE_CHARS
 
@@ -25,6 +29,9 @@ CoverageReason = Literal[
     "missing_observation",
     "header_absent",
     "unparseable_hsts",
+    "unclassifiable_resource",
+    "cms_version_unassessed",
+    "stale_cms_table",
 ]
 ComparisonState = Literal["fixed", "remaining", "new", "could_not_verify"]
 ComparisonSide = Literal["before", "after", "both"]
@@ -43,6 +50,34 @@ ASSESSMENT_STATUSES = frozenset(get_args(AssessmentStatus))
 COVERAGE_REASONS = frozenset(get_args(CoverageReason))
 
 
+ICANN_SUFFIXES = PublicSuffixList(accept_unknown=False, only_icann=True)
+HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII)
+
+
+def normalize_dns_name(host: str) -> str | None:
+    try:
+        name = host.encode("idna").decode("ascii").lower().removesuffix(".")
+    except UnicodeError:
+        return None
+    if len(name) <= 253 and all(HOST_LABEL.fullmatch(label) for label in name.split(".")):
+        return name
+    return None
+
+
+def registrable_domain(host: str) -> str | None:
+    name = normalize_dns_name(host)
+    if name is None:
+        return None
+    try:
+        ip_address(name)
+    except ValueError:
+        return ICANN_SUFFIXES.privatesuffix(name)
+    return None
+
+
+DnsAnswerState = Literal["answer", "nodata", "nxdomain", "error", "alias"]
+
+
 @dataclass(frozen=True)
 class DnsRecords:
     a: tuple[str, ...]
@@ -53,6 +88,9 @@ class DnsRecords:
     caa: tuple[str, ...]
     dmarc_txt: tuple[str, ...]
     errors: tuple[tuple[str, str], ...]
+    caa_state: DnsAnswerState | None = None
+    dnskey: tuple[str, ...] = ()
+    dnskey_state: DnsAnswerState | None = None
 
 
 @dataclass(frozen=True)

@@ -8,13 +8,13 @@ from urllib.parse import quote, urlsplit
 
 from fairwarn.checks.registry import LEGACY_V01_REVISIONS
 from fairwarn.collector.net_guard import (
-    _HOST_LABEL,
     _public_ip,
     _split_target,
     normalize_target_url,
 )
 from fairwarn.errors import ReportInputError, ScanInputError, SsrfBlockedError
 from fairwarn.models import (
+    HOST_LABEL,
     Comparison,
     ComparisonEntry,
     ComparisonReason,
@@ -51,10 +51,13 @@ REASON_EXPLANATIONS: Mapping[str, str] = {
     "redirect_limit": "The scan hit the redirect limit, so this check could not complete.",
     "homepage_blocked": "The site blocked the scan request, so this check could not complete.",
     "http_error": "The scan could not fetch the page, so this check could not complete.",
+    "unclassifiable_resource": "An address in the markup could not be classified.",
+    "cms_version_unassessed": "The page did not declare one CMS version covered by the table.",
+    "stale_cms_table": "The scan date is outside the CMS table’s assessment window.",
     "dns_error": "A DNS lookup failed, so this check could not complete.",
     "tls_error": "The TLS handshake failed, so this check could not complete.",
     "parse_error": "The page could not be parsed, so this check could not complete.",
-    "no_apex": "No apex domain was found, so this check was skipped.",
+    "no_apex": "No registrable name was available for this DNS check.",
     "no_response": "No response was received, so this check was skipped.",
     "non_https": "The page was not served over HTTPS, so this check was skipped.",
     "truncated_body": "The page body was truncated, so this check was skipped.",
@@ -154,7 +157,7 @@ def landing_key(url: str | None) -> TargetKey | None:
             host = host.rstrip(".").encode("idna").decode("ascii").lower()
         except UnicodeError:
             raise ReportInputError("invalid final_url") from None
-        if len(host) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in host.split(".")):
+        if len(host) > 253 or not all(HOST_LABEL.fullmatch(label) for label in host.split(".")):
             raise ReportInputError("invalid final_url")
     else:
         try:

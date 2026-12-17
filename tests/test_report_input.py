@@ -490,3 +490,17 @@ def test_depth_counts_enclosing_containers(tmp_path, base):
     deep = json.dumps(base)[:-1] + ', "extra_key": ' + "[" * 32 + "]" * 32 + "}"
     with pytest.raises(Exception, match="nesting"):
         load_report(write_report(tmp_path, deep))
+
+
+def test_wave_one_schema_two_reasons_round_trip(tmp_path, base):
+    base["schema_version"] = 2
+    base["check_coverage"] = {
+        "missing-sri": {"revision": 1, "status": "skipped", "reason": "unclassifiable_resource"},
+        "outdated-cms": {"revision": 1, "status": "skipped", "reason": "stale_cms_table"},
+        "insecure-form-action": {"revision": 1, "status": "assessed", "reason": None},
+    }
+    loaded = load_report(write_report(tmp_path, base))
+    assert json.loads(render_json(loaded))["check_coverage"] == base["check_coverage"]
+    base["check_coverage"]["outdated-cms"]["reason"] = "cms_version_unassessed"
+    loaded = load_report(write_report(tmp_path, base))
+    assert json.loads(render_json(loaded))["check_coverage"] == base["check_coverage"]
