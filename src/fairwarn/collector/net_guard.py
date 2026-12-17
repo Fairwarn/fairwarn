@@ -10,6 +10,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, cast
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
+from fairwarn.collector.pacing import ResolverWaitTimeout
 from fairwarn.config import ALLOWED_PORTS, DNS_TIMEOUT_SECONDS
 from fairwarn.errors import ScanInputError, ScanNetworkError, SsrfBlockedError
 from fairwarn.models import HOST_LABEL, ICANN_SUFFIXES, NetworkFailure
@@ -151,6 +152,12 @@ def _resolve_with_timeout(
     if pacer is not None:
         try:
             return pacer.resolve(host, lookup, deadline)
+        except ResolverWaitTimeout as exc:
+            # Pacing wait, not name resolution: the lookup never started, so
+            # this stays out of the breaker.
+            raise ScanNetworkError(
+                f"Address lookup for {host} never started before the deadline"
+            ) from exc
         except TimeoutError as exc:
             raise ScanNetworkError(
                 f"Address lookup timed out for {host}", failure_code="dns_timeout"

@@ -159,8 +159,11 @@ class BatchOutput:
             raise FairwarnError(f"Invalid report file name {name!r}")
         if len(name.encode("utf-8")) > 255:
             raise FairwarnError(f"Report file name {name!r} is too long")
+        # Only an input at the candidate's own resolved path blocks the write;
+        # an unrelated file elsewhere with the same basename is not a collision.
+        candidate = (self.path / name).resolve()
         for protected in self._protected:
-            if name == protected.path.name:
+            if candidate == protected.path:
                 raise FairwarnError(f"output {name} would overwrite input {protected.path}")
         try:
             return os.open(
@@ -219,7 +222,9 @@ def _bounded_read(path: Path, limit: int, kind: str) -> tuple[bytes, tuple[int, 
         chunks: list[bytes] = []
         size = 0
         while True:
-            chunk = os.read(fd, _READ_CHUNK)
+            # Never ask for more than the remaining allowance plus one byte, so
+            # an oversized file cannot pull a whole extra chunk past the cap.
+            chunk = os.read(fd, min(_READ_CHUNK, limit - size + 1))
             if not chunk:
                 break
             size += len(chunk)

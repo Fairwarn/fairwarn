@@ -25,9 +25,6 @@ REASON_LABELS: Mapping[str, str] = {
     "invalid_target": "The target line was rejected during preflight.",
     "scan_failed": "The scan failed.",
     "output_failed": "The report file could not be written.",
-    "circuit_open": "Not run: the batch stopped after repeated identical network failures.",
-    "deadline": "Not run: the batch deadline was reached.",
-    "interrupted": "Not run: the batch was interrupted.",
     "dns_timeout": "Failed: the address lookup timed out.",
     "dns_no_address": "Failed: no address was found for the name.",
     "dns_failure": "Failed: the address lookup failed.",
@@ -35,11 +32,24 @@ REASON_LABELS: Mapping[str, str] = {
     "connect_failure": "Failed: the connection failed.",
 }
 
+# Batch stop reasons word themselves by row status: an admitted scan that hit
+# the deadline or cancellation failed, while a row never admitted did not run.
+STOP_REASON_LABELS: Mapping[str, str] = {
+    "circuit_open": "the batch stopped after repeated identical network failures",
+    "deadline": "the batch deadline was reached",
+    "interrupted": "the batch was interrupted",
+}
 
-def _reason_text(row: BatchResult, links: Mapping[int, str | None]) -> str:
+
+def _reason_text(row: BatchResult) -> str:
     if row.status == "duplicate" and row.duplicate_of is not None:
         return f"Duplicate of line {row.duplicate_of}."
-    return REASON_LABELS.get(row.reason or "", "")
+    if row.reason is None:
+        return ""
+    if row.reason in STOP_REASON_LABELS:
+        state = "Failed" if row.status == "failed" else "Not run"
+        return f"{state}: {STOP_REASON_LABELS[row.reason]}."
+    return REASON_LABELS.get(row.reason, "")
 
 
 def _link(row: BatchResult, links: Mapping[int, str | None]) -> str | None:
@@ -66,7 +76,7 @@ def render_batch_index(summary: BatchSummary) -> str:
             "status": STATUS_LABELS[row.status],
             "report_name": _link(row, links),
             "breached": row.breached,
-            "reason": _reason_text(row, links),
+            "reason": _reason_text(row),
         }
         for row in summary.rows
     ]

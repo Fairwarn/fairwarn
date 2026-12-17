@@ -12,11 +12,12 @@ from fairwarn.collector.pacing import (
     BatchCancelledError,
     BatchClock,
     BatchPacer,
+    ResolverWaitTimeout,
     canonical_host_key,
     canonical_ip_key,
 )
-from fairwarn.config import BATCH_PACING_POLL_SECONDS
-from fairwarn.errors import ScanDeadlineError, SsrfBlockedError
+from fairwarn.config import BATCH_DESTINATION_INTERVAL_SECONDS, BATCH_PACING_POLL_SECONDS
+from fairwarn.errors import ScanDeadlineError, ScanNetworkError, SsrfBlockedError
 
 PUBLIC_IP = "8.8.8.8"
 HOST = "shop.example.co.uk"
@@ -130,29 +131,25 @@ def test_destination_leases_on_independent_keys_start_immediately():
 
 
 @pytest.mark.parametrize(
-    ("first", "second"),
+    ("first", "first_ip", "second", "second_ip"),
     [
-        ("a.example", "A.EXAMPLE."),  # same canonical host key
-        ("a.example", "b.example"),  # same IP key, different host (aliases, one IP)
-        ("2001:db8::1", "2001:0db8:0:0:0:0:0:1"),  # IPv6 spelling variants
-        ("a.example", "a.example"),  # mapped IPv4 variant of the same address
+        # Same canonical host key; distinct IPs isolate the host collision.
+        ("a.example", "1.1.1.1", "A.EXAMPLE.", "2.2.2.2"),
+        # Same canonical IP key only; the hosts differ.
+        ("c.example", "1.1.1.1", "d.example", "1.1.1.1"),
+        # Same canonical IPv6 key only: pure spelling variants, distinct hosts,
+        # and no IPv4 mapping involved.
+        ("e.example", "2001:db8::1", "f.example", "2001:0db8:0000:0000:0000:0000:0000:0001"),
     ],
 )
-def test_shared_keys_serialize_across_spellings(tmp_path, first, second):
+def test_shared_keys_serialize_across_spellings(first, first_ip, second, second_ip):
     clock = FakeClock()
     paced = pacer(clock)
-    keys = {
-        "a.example": "1.1.1.1",
-        "A.EXAMPLE.": "1.1.1.1",
-        "b.example": "1.1.1.1",
-        "2001:db8::1": "8.8.8.8",
-        "2001:0db8:0:0:0:0:0:1": "::ffff:8.8.8.8",
-    }
     release = threading.Event()
     holder = threading.Event()
 
     def hold():
-        with paced.destination(first, keys[first], deadline(clock, 60)):
+        with paced.destination(first, first_ip, deadline(clock, 60)):
             holder.set()
             release.wait(30)
 
@@ -161,11 +158,22 @@ def test_shared_keys_serialize_across_spellings(tmp_path, first, second):
     assert holder.wait(30)
     with (
         pytest.raises(ScanDeadlineError),
-        paced.destination(second, keys[second], clock.monotonic() + BATCH_PACING_POLL_SECONDS / 2),
+        paced.destination(second, second_ip, clock.monotonic() + BATCH_PACING_POLL_SECONDS / 2),
+    ):
+        pass
+    # Even after the destination interval has passed, the held lease keeps the
+    # shared key busy: without the busy-key check the second lease would start
+    # here, so this proves contention and not just spacing.
+    clock.t += BATCH_DESTINATION_INTERVAL_SECONDS + 1.0
+    with (
+        pytest.raises(ScanDeadlineError),
+        paced.destination(second, second_ip, clock.monotonic() + BATCH_PACING_POLL_SECONDS / 2),
     ):
         pass
     release.set()
     thread.join(30)
+    with paced.destination(second, second_ip, deadline(clock)):
+        pass
 
 
 def test_destination_maps_ipv4_in_ipv6_spellings_onto_the_same_key():
@@ -236,30 +244,95 @@ def test_resolver_dispatcher_admits_at_most_four_concurrent_lookups():
     assert active["max"] == 4
 
 
-def test_resolver_slot_is_held_until_the_daemon_call_returns(monkeypatch):
+def test_resolver_slot_is_held_until_the_daemon_call_returns():
     clock = FakeClock()
     paced = pacer(clock)
-    started = threading.Event()
-    finish = threading.Event()
+    far = 10**9
+    gated_started = [threading.Event() for _ in range(3)]
+    gates = [threading.Event() for _ in range(3)]
+
+    def blocked_lookup(index):
+        def lookup():
+            gated_started[index].set()
+            assert gates[index].wait(60)
+            return (PUBLIC_IP,)
+
+        return lookup
+
+    blocked = [
+        threading.Thread(
+            target=paced.resolve,
+            args=(f"blocked{index}.example", blocked_lookup(index), deadline(clock, far)),
+            daemon=True,
+        )
+        for index in range(3)
+    ]
+    for thread in blocked:
+        thread.start()
+    for event in gated_started:
+        assert event.wait(30)
+
+    timed_out_started = threading.Event()
+    release_lookup = threading.Event()
+    caller_problems: list[BaseException] = []
 
     def slow_lookup():
-        started.set()
-        assert finish.wait(30)
+        timed_out_started.set()
+        assert release_lookup.wait(60)
         return (PUBLIC_IP,)
 
-    with pytest.raises(TimeoutError):
-        paced.resolve("slow.example", slow_lookup, clock.monotonic() + 0.02)
-    finish.set()
-    # Give the daemon thread a moment to release the slot, then resolve again.
-    for _ in range(200):
-        if paced._slots.acquire(blocking=False):
-            paced._slots.release()
-            break
-        threading.Event().wait(0.01)
-    else:  # pragma: no cover - slot was never released
-        raise AssertionError("resolver slot was not released after the caller timed out")
-    fast = pacer(clock)
-    assert fast.resolve("slow.example", lambda: (PUBLIC_IP,), deadline(clock)) == (PUBLIC_IP,)
+    def timed_out_caller():
+        try:
+            paced.resolve("timed.example", slow_lookup, clock.monotonic() + 0.5)
+        except TimeoutError:
+            return
+        except BaseException as exc:  # pragma: no cover - recorded below
+            caller_problems.append(exc)
+            return
+        caller_problems.append(AssertionError("the admitted caller did not time out"))
+
+    caller = threading.Thread(target=timed_out_caller, daemon=True)
+    caller.start()
+    # The caller only counts as timed out once its lookup really started.
+    assert timed_out_started.wait(30)
+    caller.join(60)
+    assert caller_problems == []
+    # With the timed-out caller's blocked lookup, the dispatcher is now fully
+    # saturated: every slot belongs to a started lookup that has not returned.
+    if paced._slots.acquire(blocking=False):  # pragma: no cover - saturated above
+        paced._slots.release()
+        raise AssertionError("a resolver slot was free while four lookups were blocked")
+
+    replacement_started = threading.Event()
+    release_replacement = threading.Event()
+
+    def replacement_lookup():
+        replacement_started.set()
+        assert release_replacement.wait(60)
+        return (PUBLIC_IP,)
+
+    replacement = threading.Thread(
+        target=paced.resolve,
+        args=("replacement.example", replacement_lookup, deadline(clock, far)),
+        daemon=True,
+    )
+    replacement.start()
+    # While the timed-out caller's lookup is still blocked on the same
+    # dispatcher, its slot stays held and the replacement cannot start.
+    threading.Event().wait(0.1)
+    assert not replacement_started.is_set()
+    if paced._slots.acquire(blocking=False):  # pragma: no cover - retained slot
+        paced._slots.release()
+        raise AssertionError("the slot was released before the blocked lookup returned")
+
+    release_lookup.set()
+    assert replacement_started.wait(30)
+    release_replacement.set()
+    for gate in gates:
+        gate.set()
+    for thread in (*blocked, replacement):
+        thread.join(60)
+        assert not thread.is_alive()
 
 
 def test_resolve_wraps_the_lookup_in_the_host_lease_with_spacing():
@@ -306,6 +379,121 @@ def test_expired_deadline_never_starts_the_blocking_call():
     with pytest.raises(ScanDeadlineError):
         with paced.destination("a.example", "1.1.1.1", clock.monotonic()):
             pass
+
+
+class GatedClock(FakeClock):
+    """Parks every pacer sleep on a real event so a worker can be held mid-wait."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = threading.Event()
+
+    def sleep(self, seconds: float) -> None:
+        assert self.gate.wait(30)
+        self.t += seconds
+
+
+def test_lease_wait_timeout_never_counts_as_a_dns_timeout(monkeypatch):
+    from test_collector import fake_network
+
+    events = fake_network(monkeypatch, [])
+    clock = GatedClock()
+    paced = pacer(clock)
+    release = threading.Event()
+    holder = threading.Event()
+
+    def hold():
+        with paced.resolution(HOST, deadline(clock, 60)):
+            holder.set()
+            release.wait(30)
+
+    thread = threading.Thread(target=hold, daemon=True)
+    thread.start()
+    assert holder.wait(30)
+    errors: list[BaseException] = []
+
+    def call() -> None:
+        try:
+            net_guard._resolve_with_timeout(HOST, 443, 0.2, clock=clock.monotonic, pacer=paced)
+        except BaseException as exc:  # noqa: BLE001 - inspected below
+            errors.append(exc)
+
+    caller = threading.Thread(target=call, daemon=True)
+    caller.start()
+    caller.join(60)
+    # The caller gave up while its worker was still parked between lease polls,
+    # before the resolver ran: pacing, not a DNS failure.
+    assert isinstance(errors[0], ScanNetworkError)
+    assert errors[0].failure_code is None
+    assert [event for event in events if event[0] == "resolve"] == []
+    assert [event for event in events if event[0] == "connect"] == []
+
+    # Let the held worker finish so the run winds down cleanly.
+    clock.gate.set()
+    release.set()
+    thread.join(30)
+    assert not thread.is_alive()
+
+
+def test_started_lookup_timeout_still_reports_a_plain_timeout():
+    clock = FakeClock()
+    paced = pacer(clock)
+    started = threading.Event()
+    release = threading.Event()
+    problems: list[BaseException] = []
+
+    def slow_lookup():
+        started.set()
+        assert release.wait(60)
+        return (PUBLIC_IP,)
+
+    def call() -> None:
+        try:
+            paced.resolve("slow.example", slow_lookup, clock.monotonic() + 0.2)
+        except TimeoutError:
+            return
+        except BaseException as exc:  # pragma: no cover - recorded below
+            problems.append(exc)
+            return
+        problems.append(AssertionError("the caller did not time out"))
+
+    caller = threading.Thread(target=call, daemon=True)
+    caller.start()
+    assert started.wait(30)
+    caller.join(60)
+    # The lookup itself had begun, so this stays a TimeoutError for the
+    # breaker-eligible dns_timeout path; ResolverWaitTimeout would be wrong.
+    assert problems == []
+    release.set()
+
+
+def test_resolver_wait_timeout_is_a_distinct_pacer_error():
+    clock = GatedClock()
+    paced = pacer(clock)
+    release = threading.Event()
+    holder = threading.Event()
+
+    def hold():
+        with paced.resolution(HOST, deadline(clock, 60)):
+            holder.set()
+            release.wait(30)
+
+    thread = threading.Thread(target=hold, daemon=True)
+    thread.start()
+    assert holder.wait(30)
+    started = threading.Event()
+
+    def lookup():
+        started.set()  # pragma: no cover - must never run
+        return (PUBLIC_IP,)
+
+    with pytest.raises(ResolverWaitTimeout):
+        paced.resolve(HOST, lookup, clock.monotonic() + 0.2)
+    assert not started.is_set()
+    clock.gate.set()
+    release.set()
+    thread.join(30)
+    assert not thread.is_alive()
 
 
 # --- collector integration ---------------------------------------------------

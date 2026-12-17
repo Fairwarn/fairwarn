@@ -38,6 +38,14 @@ class _DeadlineExpiry(httpcore.ConnectTimeout):
     """
 
 
+class _PinnedConnectTimeout(httpcore.ConnectTimeout):
+    """A timeout raised by the pinned TCP connect call itself."""
+
+
+class _PinnedConnectError(httpcore.ConnectError):
+    """A connection failure raised by the pinned TCP connect call itself."""
+
+
 class _RequestURL(httpx.URL):
     def __str__(self) -> str:
         return self._url
@@ -155,9 +163,9 @@ class _PinnedBackend(httpcore.NetworkBackend):
         try:
             sock = self.connect(self.validated_ip, port, remaining)
         except TimeoutError as exc:
-            raise httpcore.ConnectTimeout(str(exc)) from exc
+            raise _PinnedConnectTimeout(str(exc)) from exc
         except OSError as exc:
-            raise httpcore.ConnectError(str(exc)) from exc
+            raise _PinnedConnectError(str(exc)) from exc
         return _DeadlineStream(SyncStream(sock), self.deadline, self.clock)
 
 
@@ -330,12 +338,21 @@ def _fetch_passive_get(
 
 
 def _failure_code(exc: BaseException) -> NetworkFailure | None:
+    """Classify only failures raised at the pinned TCP connect boundary.
+
+    HTTPX and httpcore also wrap TLS handshake and certificate errors as
+    connect errors, and deadline expiry maps to a connect timeout, so neither
+    may count for the breaker; only the marked boundary exceptions classify.
+    """
     if isinstance(exc, ScanNetworkError):
         return exc.failure_code
-    if isinstance(exc, _DeadlineExpiry):
-        return None
-    if isinstance(exc, (httpcore.ConnectTimeout, httpx.ConnectTimeout)):
-        return "connect_timeout"
-    if isinstance(exc, (httpcore.ConnectError, httpx.ConnectError)):
-        return "connect_failure"
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, _PinnedConnectTimeout):
+            return "connect_timeout"
+        if isinstance(current, _PinnedConnectError):
+            return "connect_failure"
+        current = current.__cause__ or current.__context__
     return None

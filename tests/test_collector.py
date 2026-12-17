@@ -704,6 +704,51 @@ def test_connect_failures_carry_typed_breaker_codes(monkeypatch):
     assert tls.failure_code == "connect_timeout"
 
 
+def test_tls_certificate_failures_stay_out_of_the_breaker(monkeypatch):
+    from test_collector import fake_network
+
+    fake_network(monkeypatch, [b""])
+
+    def rejecting_wrap(context, sock, *, server_hostname):
+        raise ssl.SSLCertVerificationError("certificate verify failed: expired")
+
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", rejecting_wrap)
+    result = http_client.fetch_passive_get(f"https://{HOST}/", timeout=2)
+    assert result.status_code is None
+    # HTTPX wraps handshake and certificate errors as connect errors, but the
+    # breaker only counts the pinned TCP connect boundary.
+    assert result.failure_code is None
+    assert "certificate" in (result.error or "").lower()
+
+
+def test_deadline_expiry_never_counts_as_a_connect_timeout(monkeypatch):
+    from test_collector import fake_network
+
+    events = fake_network(monkeypatch, [])
+    ticks = {"n": 0}
+
+    def expiring_clock():
+        ticks["n"] += 1
+        if ticks["n"] >= 4:  # the deadline passes right before the TCP connect
+            return 10_000.0
+        return 100.0
+
+    result = http_client._fetch_passive_get(
+        f"https://{HOST}/",
+        timeout=5.0,
+        max_hops=0,
+        max_bytes=1024,
+        initial_ip=PUBLIC_IP,
+        clock=expiring_clock,
+    )
+    assert result.status_code is None
+    # HTTPX maps pacing deadline expiry to its ConnectTimeout; it must not be
+    # misclassified as a transport connect timeout.
+    assert result.failure_code is None
+    assert "deadline" in (result.error or "").lower()
+    assert [event for event in events if event[0] == "connect"] == []
+
+
 def test_total_no_response_assigns_a_breaker_code_only_when_all_branches_agree(monkeypatch):
     fake_network(monkeypatch, [])
 

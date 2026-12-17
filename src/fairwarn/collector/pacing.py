@@ -22,6 +22,14 @@ class BatchCancelledError(FairwarnError):
         super().__init__("Batch scan was interrupted")
 
 
+class ResolverWaitTimeout(TimeoutError):
+    """The caller's deadline passed before its lookup could start.
+
+    Waiting for a resolver slot or a host lease is pacing, not name
+    resolution, so this timeout never counts as a DNS failure.
+    """
+
+
 @dataclass(frozen=True)
 class BatchClock:
     """One shared time base for the collector, pacer and scheduler."""
@@ -77,15 +85,20 @@ class BatchPacer:
         """Run one system name resolution under a shared slot and host lease.
 
         The slot stays held until the underlying daemon call returns, even if
-        the waiting caller times out first.
+        the waiting caller times out first. A caller timeout while the worker
+        is still waiting for its host lease raises ResolverWaitTimeout; only
+        a timeout after the lookup itself has started reports a plain
+        TimeoutError, which is the DNS failure the breaker may count.
         """
         self._acquire_slot(deadline)
+        started = threading.Event()
         future: Future[tuple[str, ...]] = Future()
 
         def work() -> None:
             try:
                 with self._lease((canonical_host_key(host),), deadline):
                     self._check(deadline)
+                    started.set()
                     future.set_result(lookup())
             except BaseException as exc:  # noqa: BLE001 - forwarded to the caller
                 future.set_exception(exc)
@@ -94,7 +107,12 @@ class BatchPacer:
 
         threading.Thread(target=work, daemon=True).start()
         remaining = max(0.0, deadline - self._clock.monotonic())
-        return future.result(timeout=remaining)
+        try:
+            return future.result(timeout=remaining)
+        except TimeoutError:
+            if started.is_set():
+                raise
+            raise ResolverWaitTimeout(f"Timed out waiting for a resolver slot for {host}") from None
 
     def resolution(self, host: str, deadline: float) -> AbstractContextManager[None]:
         """Hold the host lease around one dnspython lookup group."""

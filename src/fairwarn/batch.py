@@ -4,7 +4,7 @@ import hashlib
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol, cast
@@ -84,6 +84,7 @@ class BatchSummary:
     stop_reason: BatchStopReason | None
     index_written: bool
     exit_code: Literal[0, 1, 2]
+    index_error: str | None = None  # diagnostic for a failed index publication
 
 
 class BatchScanner(Protocol):
@@ -367,8 +368,26 @@ def run_batch(
     provisional = BatchSummary(started_at, finished_at, ordered, stop_reason, True, exit_code)
     try:
         output.write_index(render_batch_index(provisional).encode("utf-8"))
-    except (FairwarnError, OSError):
-        return BatchSummary(started_at, finished_at, ordered, stop_reason, False, 2)
+    except (FairwarnError, OSError) as exc:
+        # The scans are done and their reports stand; only the summary index is
+        # missing, so surface that instead of discarding the publication error.
+        detail = exc.strerror if isinstance(exc, OSError) else None
+        reason = detail or str(exc) or "could not write index.html"
+        if stop_reason is None and cancelled.is_set():
+            stop_reason = "interrupted"
+        return BatchSummary(
+            started_at,
+            finished_at,
+            ordered,
+            stop_reason,
+            False,
+            2,
+            f"Could not publish the batch index in {output.path}: {reason}",
+        )
+    if stop_reason is None and cancelled.is_set():
+        # Cancellation observed during rendering or publication still fails the
+        # run, and the completed index accompanies the exit.
+        return replace(provisional, stop_reason="interrupted", exit_code=2)
     return provisional
 
 

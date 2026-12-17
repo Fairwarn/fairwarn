@@ -1,6 +1,8 @@
 """Offline batch tests: list preflight, scheduling, output ownership and the index."""
 
+import hashlib
 import os
+import re
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -27,7 +29,7 @@ from fairwarn.config import (
     MAX_BATCH_URLS,
     TOTAL_SCAN_TIMEOUT_SECONDS,
 )
-from fairwarn.errors import FairwarnError, ScanNetworkError
+from fairwarn.errors import FairwarnError, ScanDeadlineError, ScanNetworkError
 from fairwarn.models import DnsRecords, HttpHop, HttpResult, PassiveSnapshot, TlsInfo
 from fairwarn.output import BatchOutput, ProtectedInput
 
@@ -237,6 +239,28 @@ def test_list_rejects_bad_utf8_and_oversize_file(tmp_path):
         load_batch_list(path)
 
 
+def test_bounded_reader_never_reads_past_the_cap_plus_one_byte(tmp_path, monkeypatch):
+    from fairwarn import output as output_module
+
+    path = write_list(tmp_path, "https://example.com/" + "a" * (MAX_BATCH_LIST_BYTES + 5))
+    requested: list[int] = []
+    total = {"bytes": 0}
+    real_read = os.read
+
+    def tracking_read(fd, size):
+        requested.append(size)
+        data = real_read(fd, size)
+        total["bytes"] += len(data)
+        return data
+
+    monkeypatch.setattr(output_module.os, "read", tracking_read)
+    with pytest.raises(FairwarnError, match="size limit"):
+        load_batch_list(path)
+    assert max(requested) == 65536
+    assert requested[-1] == 1  # the last ask is the one remaining allowance byte
+    assert total["bytes"] == MAX_BATCH_LIST_BYTES + 1
+
+
 def test_list_rejects_empty_and_comment_only_lists(tmp_path):
     for text in ("", "\n\n", "# only a comment\n"):
         with pytest.raises(FairwarnError, match="no target URLs"):
@@ -278,28 +302,43 @@ def test_list_marks_duplicates_by_canonical_target_key(tmp_path):
 # --- report file names ----------------------------------------------------
 
 
-def test_report_basename_is_collision_resistant_and_bounded():
+def test_report_basename_is_the_exact_sha256_of_the_normalized_target():
     first = BatchEntry(1, "example.com", normalize_target_url("example.com")[0], None)
-    second = BatchEntry(2, "EXAMPLE.com/", normalize_target_url("EXAMPLE.com/")[0], 1)
-    third = BatchEntry(3, "example.org", normalize_target_url("example.org")[0], None)
-    assert report_basename(first) == report_basename(second)
-    assert report_basename(first) != report_basename(third)
+    respelled = BatchEntry(2, "EXAMPLE.com/", normalize_target_url("EXAMPLE.com/")[0], 1)
+    other = BatchEntry(3, "example.org", normalize_target_url("example.org")[0], None)
     name = report_basename(first)
     slug, digest = name.removesuffix(".html").rsplit("-", 1)
     assert slug == "example-com"
-    assert len(digest) == 64 and digest == digest.lower()
-    assert len(name.encode("utf-8")) <= 255
-    deep = BatchEntry(4, "x", normalize_target_url("host.example/" + "B/9/" * 400)[0], None)
-    assert len(report_basename(deep).split("-", 1)[0]) <= 185
+    assert digest == hashlib.sha256(b"https://example.com/").hexdigest()
+    assert len(name.encode("utf-8")) == len(slug) + 1 + 64 + len(".html")
+    assert report_basename(respelled) == name  # one normalized target, one file
+    assert report_basename(other) != name
 
 
-def test_report_basename_uses_site_when_slug_is_empty():
-    entry = BatchEntry(1, "example.com", "https:// example".replace(" ", ""), None)
-    weird = BatchEntry(2, "1.2.3.4", "https://1.2.3.4/#!", None)
-    for candidate in (entry, weird):
-        name = report_basename(candidate)
-        assert name.endswith(".html")
-        assert len(name.encode("utf-8")) <= 255
+def test_report_basename_separates_distinct_targets_with_one_slug():
+    first = BatchEntry(1, "q.example", "https://q.example/?a=1", None)
+    second = BatchEntry(2, "q.example", "https://q.example/?a=2", None)
+    assert first.normalized_url != second.normalized_url
+    first_name, second_name = report_basename(first), report_basename(second)
+    assert first_name != second_name
+    assert first_name.removesuffix(".html").rsplit("-", 1)[0] == "q-example"
+    assert second_name.removesuffix(".html").rsplit("-", 1)[0] == "q-example"
+
+
+def test_report_basename_caps_the_full_slug_and_total_name_length():
+    deep = BatchEntry(3, "x", normalize_target_url("host.example/" + "B/9/" * 400)[0], None)
+    name = report_basename(deep)
+    slug, digest = name.removesuffix(".html").rsplit("-", 1)
+    assert len(slug) == 185
+    assert re.fullmatch(r"[a-z0-9-]+", slug)
+    assert len(digest) == 64
+    assert len(name.encode("utf-8")) == 255
+    assert name == f"{slug}-{digest}.html"
+
+
+def test_report_basename_falls_back_to_site_for_an_empty_slug():
+    entry = BatchEntry(4, "1.2.3.4", "https:///", None)
+    assert report_basename(entry) == f"site-{hashlib.sha256(b'https:///').hexdigest()}.html"
 
 
 # --- batch output ownership -----------------------------------------------
@@ -359,17 +398,35 @@ def test_batch_output_refuses_symlink_and_hard_link_report_names(tmp_path):
     assert (out_dir / "link-report.html").is_symlink()
 
 
-def test_batch_output_refuses_protected_basenames_and_rejects_outside_names(tmp_path):
+def test_batch_output_blocks_a_report_path_that_is_a_protected_input(tmp_path):
     out_dir = tmp_path / "reports"
     out_dir.mkdir()
-    target_list = tmp_path / "clients.txt"
-    target_list.write_text("example.com\n", encoding="utf-8")
-    protected = (ProtectedInput(target_list.resolve(), (1, 2)),)
+    inside = out_dir / "clients.txt"
+    inside.write_text("example.com\n", encoding="utf-8")
+    info = os.stat(inside)
+    protected = (ProtectedInput(inside.resolve(), (info.st_dev, info.st_ino)),)
     with BatchOutput(out_dir, protected) as output:
         with pytest.raises(FairwarnError, match="would overwrite input"):
             output.write_report("clients.txt", b"data")
         with pytest.raises(FairwarnError, match="Invalid report file name"):
             output.write_report("../escape.html", b"data")
+    assert inside.read_text(encoding="utf-8") == "example.com\n"
+
+
+def test_batch_output_allows_a_report_name_matching_an_outside_input_basename(tmp_path):
+    out_dir = tmp_path / "reports"
+    out_dir.mkdir()
+    target_list = tmp_path / "clients.txt"
+    target_list.write_text("example.com\n", encoding="utf-8")
+    info = os.stat(target_list)
+    protected = (ProtectedInput(target_list.resolve(), (info.st_dev, info.st_ino)),)
+    with BatchOutput(out_dir, protected) as output:
+        # The list lives outside the output directory, so its basename is no
+        # collision: only the input's own resolved path is protected.
+        output.write_report("clients.txt", b"<html></html>")
+        output.write_index(b"<html>index</html>")
+    assert target_list.read_text(encoding="utf-8") == "example.com\n"
+    assert (out_dir / "clients.txt").read_bytes() == b"<html></html>"
 
 
 def test_batch_output_writes_to_pinned_directory_after_ancestor_rename(tmp_path):
@@ -635,6 +692,56 @@ def test_batch_breaker_ignores_mixed_codes_and_resets_on_other_outcomes(tmp_path
     assert summary.stop_reason is None
 
 
+def test_batch_breaker_streak_resets_after_a_successful_scan(tmp_path):
+    clock = FakeClock()
+    outcomes = {
+        "site0.example": ScanNetworkError("t0", failure_code="dns_timeout"),
+        "site1.example": ScanNetworkError("c1", failure_code="connect_timeout"),
+        "site2.example": ScanNetworkError("t2", failure_code="dns_timeout"),
+        "site3.example": ScanNetworkError("t3", failure_code="dns_timeout"),
+        "good.example": clean_snapshot("https://good.example.com/"),
+        "tail.example": clean_snapshot("https://tail.example.com/"),
+        "site4.example": ScanNetworkError("t4", failure_code="dns_timeout"),
+        "site5.example": ScanNetworkError("t5", failure_code="dns_timeout"),
+        "final.example": clean_snapshot("https://final.example.com/"),
+    }
+    scanner = FakeScanner(outcomes)
+    summary = run(
+        tmp_path,
+        scanner,
+        clock,
+        entries(
+            "site0.example",
+            "site1.example",
+            "site2.example",
+            "site3.example",
+            "good.example",
+            "tail.example",
+            "site4.example",
+            "site5.example",
+            "final.example",
+        ),
+    )
+    # Two dns timeouts before a success, then two more after it: without the
+    # reset the post-success pair would extend the old streak and trip the
+    # breaker, leaving the final target unadmitted.
+    statuses = [row.status for row in summary.rows]
+    assert statuses == [
+        "failed",
+        "failed",
+        "failed",
+        "failed",
+        "complete",
+        "complete",
+        "failed",
+        "failed",
+        "complete",
+    ]
+    assert scanner.calls[-1] == "final.example"
+    assert summary.stop_reason is None
+    assert summary.exit_code == 2
+
+
 def test_batch_breaker_resets_on_invalid_rows(tmp_path):
     clock = FakeClock()
     outcomes = {
@@ -692,6 +799,31 @@ def test_batch_cancellation_mid_run_lets_admitted_wave_settle(tmp_path):
     assert statuses[4:] == ["not_run", "not_run"]
     assert summary.stop_reason == "interrupted"
     assert summary.exit_code == 2
+
+
+def test_batch_cancellation_during_publication_exits_two_and_keeps_the_index(monkeypatch, tmp_path):
+    clock = FakeClock()
+    scanner = FakeScanner({"a.example": clean_snapshot("https://a.example.com/")})
+    cancelled = threading.Event()
+
+    import fairwarn.batch as batch_module
+
+    original_render = batch_module.render_batch_index
+
+    def rendering(summary):
+        cancelled.set()  # interrupted while the index is being rendered
+        return original_render(summary)
+
+    monkeypatch.setattr(batch_module, "render_batch_index", rendering)
+    summary = run(tmp_path, scanner, clock, entries("a.example"), cancelled=cancelled)
+    monkeypatch.undo()
+    # The cancellation lands after the last admission check but before the run
+    # finishes, so it must still fail the run beside the completed index.
+    assert summary.index_written
+    assert (tmp_path / "out" / "index.html").exists()
+    assert summary.stop_reason == "interrupted"
+    assert summary.exit_code == 2
+    assert summary.rows[0].status == "complete"
 
 
 def test_batch_deadline_stops_scheduling(tmp_path):
@@ -787,20 +919,66 @@ def test_batch_index_escapes_targets_and_carries_no_scripts(tmp_path):
         assert f'href="{href}' not in html
 
 
-def test_batch_index_shows_counts_timestamps_and_fixed_reasons(tmp_path):
+def test_batch_index_shows_counts_timestamps_and_exact_links(tmp_path):
     clock = FakeClock()
     scanner = FakeScanner(
         {
-            "a.example": snapshot("https://a.example/"),
-            "b.example": ScanNetworkError("boom", failure_code="connect_timeout"),
+            "a.example": clean_snapshot("https://a.example.com/", warnings=("HTTPS: blocked",)),
+            "b.example": clean_snapshot("https://b.example.com/"),
+            "c.example": ScanNetworkError("boom", failure_code="connect_timeout"),
+            "d.example": ScanDeadlineError("deadline passed mid-scan"),
         }
     )
-    summary = run(tmp_path, scanner, clock, entries("a.example", "b.example"))
+    cancelled = threading.Event()
+
+    def cancel_after_two():
+        if len(scanner.calls) >= 2:
+            cancelled.set()
+
+    scanner.on_call = cancel_after_two
+    plan = (
+        BatchEntry(1, "a.example", normalize_target_url("a.example")[0], None),
+        BatchEntry(2, "b.example", normalize_target_url("b.example")[0], None),
+        BatchEntry(3, "c.example", normalize_target_url("c.example")[0], None),
+        BatchEntry(4, "d.example", normalize_target_url("d.example")[0], None),
+        BatchEntry(5, "https://bad@line.example/", None, None),
+        BatchEntry(6, "B.EXAMPLE", normalize_target_url("B.EXAMPLE")[0], 2),
+        BatchEntry(7, "f.example", normalize_target_url("f.example")[0], None),
+    )
+    summary = run(tmp_path, scanner, clock, plan, cancelled=cancelled)
     html = (tmp_path / "out" / "index.html").read_text(encoding="utf-8")
-    assert "Complete" in html and "Failed" in html
-    assert ">1</dd>" in html
-    assert "the connection timed out" in html
-    assert summary.started_at_utc.isoformat()[:4] == "2026"
+    statuses = [row.status for row in summary.rows]
+    assert statuses == [
+        "incomplete",  # admitted, collection warnings
+        "complete",  # admitted, clean
+        "failed",  # admitted, typed network failure
+        "failed",  # admitted, hit the batch deadline
+        "failed",  # rejected during preflight
+        "duplicate",
+        "not_run",  # never admitted after the interruption
+    ]
+    for label, count in (
+        ("Complete", 1),
+        ("Incomplete", 1),
+        ("Failed", 3),
+        ("Not run", 1),
+        ("Duplicate", 1),
+    ):
+        assert f"<dt>{label}</dt><dd>{count}</dd>" in html
+    assert f"Started {summary.started_at_utc.astimezone(UTC).isoformat()}" in html
+    assert f"finished {summary.finished_at_utc.astimezone(UTC).isoformat()}" in html
+    expected_links = [
+        report_basename(plan[0]),
+        report_basename(plan[1]),
+        report_basename(plan[1]),  # the duplicate row repeats the primary link
+    ]
+    assert re.findall(r'href="([^"]+)"', html) == expected_links
+    assert "Failed: the connection timed out." in html
+    # An admitted scan that hit the deadline failed; it did not go "Not run".
+    assert "Failed: the batch deadline was reached." in html
+    assert "Not run: the batch was interrupted." in html
+    assert "The target line was rejected during preflight." in html
+    assert f"Duplicate of line {plan[1].line}." in html
     assert "raw remote" not in html and "boom" not in html
 
 
@@ -882,6 +1060,35 @@ def test_cli_batch_exit_two_on_invalid_targets_and_keeps_reports(monkeypatch, tm
     assert len(written_reports(out_dir)) == 1
 
 
+def test_cli_batch_index_write_failure_exits_two_and_cleans_the_reservation(
+    monkeypatch, tmp_path, capsys
+):
+    from fairwarn import output as output_module
+
+    list_file = write_list(tmp_path, "example.com\n")
+    out_dir = tmp_path / "reports"
+    out_dir.mkdir()
+    scanner = FakeScanner({"example.com": snapshot("https://example.com/")})
+    monkeypatch.setattr(cli, "scan_target", scanner)
+    real_write = os.write
+
+    def failing_index_write(fd, data):
+        if b"Fairwarn batch report" in bytes(data):  # the index, never a report
+            raise OSError("disk went away")
+        return real_write(fd, data)
+
+    monkeypatch.setattr(output_module.os, "write", failing_index_write)
+    code = cli.main(["batch", str(list_file), "--out-dir", str(out_dir)])
+    monkeypatch.undo()
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "batch index" in captured.err  # the publication failure is reported
+    assert captured.out.strip() == ""  # and no index path is announced
+    assert scanner.calls == ["example.com"]
+    assert len(written_reports(out_dir)) == 1  # the completed report stands
+    assert not (out_dir / "index.html").exists()  # the reservation is cleaned up
+
+
 def test_cli_batch_with_prices_brand_and_threshold(monkeypatch, tmp_path):
     import io
 
@@ -930,6 +1137,88 @@ def test_cli_batch_with_prices_brand_and_threshold(monkeypatch, tmp_path):
     assert "Studio Nome" in report and "Harden headers" in report
     index = (out_dir / "index.html").read_text(encoding="utf-8")
     assert "Studio" not in index
+
+
+def test_cli_batch_tracks_real_input_identities_into_output_protection(monkeypatch, tmp_path):
+    import io
+
+    from PIL import Image
+
+    out_dir = tmp_path / "reports"
+    out_dir.mkdir()
+    targets = ("a.example", "b.example", "c.example", "d.example")
+    list_file = tmp_path / "roster.txt"
+    list_file.write_text("\n".join(targets) + "\n", encoding="utf-8")
+    prices = tmp_path / "prices.yaml"
+    prices.write_text(
+        "currency: USD\npackages:\n  security-headers:\n"
+        "    name: Headers\n    summary: Harden headers\n    price: '10'\n",
+        encoding="utf-8",
+    )
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), (1, 2, 3)).save(buffer, format="PNG")
+    (tmp_path / "logo-alias.png").write_bytes(buffer.getvalue())
+    brand = tmp_path / "studio.yaml"
+    brand.write_text(
+        "name: Studio Nome\ncontact_url: https://studio.example/contact\n"
+        "logo_path: logo-alias.png\n",
+        encoding="utf-8",
+    )
+    # The inputs reach the CLI through hard links, so the identities it pins
+    # must come from the files it actually read, not from assumed paths.
+    list_alias = tmp_path / "roster-alias.txt"
+    brand_alias = tmp_path / "studio-alias.yaml"
+    os.link(list_file, list_alias)
+    os.link(brand, brand_alias)
+    sources = [list_alias, brand_alias, tmp_path / "logo-alias.png", prices]
+    originals = {source: source.read_bytes() for source in sources}
+
+    captured = {}
+
+    class SpyOutput(BatchOutput):
+        def __init__(self, directory, protected):
+            captured["directory"] = directory
+            captured["protected"] = tuple(protected)
+            super().__init__(directory, protected)
+
+    monkeypatch.setattr(cli, "BatchOutput", SpyOutput)
+    scanner = FakeScanner({target: clean_snapshot(f"https://{target}.com/") for target in targets})
+    monkeypatch.setattr(cli, "scan_target", scanner)
+    # Every tracked input is hard-linked into the output directory under the
+    # generated report name of one target, so each report write must refuse.
+    names = {}
+    for target, source in zip(targets, sources):
+        entry = BatchEntry(0, target, normalize_target_url(target)[0], None)
+        names[target] = report_basename(entry)
+        os.link(source, out_dir / names[target])
+
+    code = cli.main(
+        [
+            "batch",
+            str(list_alias),
+            "--out-dir",
+            str(out_dir),
+            "--brand",
+            str(brand_alias),
+            "--prices",
+            str(prices),
+        ]
+    )
+    assert code == 2
+    assert sorted(scanner.calls) == sorted(targets)
+    assert captured["directory"] == out_dir
+    # The CLI pinned exactly the four files it read, by resolved path, and the
+    # pinned identities are those files' real dev/inode pairs.
+    pinned = {entry.path: entry.identity for entry in captured["protected"]}
+    assert set(pinned) == {source.resolve() for source in sources}
+    for source in sources:
+        info = os.stat(source)
+        assert pinned[source.resolve()] == (info.st_dev, info.st_ino)
+    # Every colliding report stayed unwritten, and no input or link was harmed.
+    assert written_reports(out_dir) == set(names.values())
+    for target, source in zip(targets, sources):
+        assert (out_dir / names[target]).read_bytes() == originals[source]
+        assert source.read_bytes() == originals[source]
 
 
 def test_scan_target_passes_batch_clock_and_remaining_budget():

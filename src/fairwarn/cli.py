@@ -184,7 +184,7 @@ def _run_batch(args: argparse.Namespace) -> int:
     branded = load_brand_inputs(args.brand) if args.brand else None
     if branded is not None:
         protected.extend(
-            ProtectedInput(path, identity)
+            ProtectedInput(path.resolve(), identity)
             for path, identity in zip(branded.paths, branded.identities, strict=True)
         )
     card = None
@@ -224,6 +224,8 @@ def _run_batch(args: argparse.Namespace) -> int:
             signal.signal(signal.SIGINT, previous_handler)
     if summary.index_written:
         print(args.out_dir / "index.html")
+    elif summary.index_error is not None:
+        print(f"fairwarn: {summary.index_error}", file=sys.stderr)
     return summary.exit_code
 
 
