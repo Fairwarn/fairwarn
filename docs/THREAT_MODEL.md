@@ -23,3 +23,26 @@ subresource fetching. An authorized active test is needed to assess those areas.
 
 A future hosted service would need separate infrastructure and security review, including
 tenant isolation, egress controls, rate limits, abuse handling and storage protections.
+
+## Optional AI provider
+
+Only an opt-in scan can make a separate POST to an operator-configured provider.
+The request contains the normalized target host, a bounded list of catalog finding
+titles, IDs and severities, fixed collection reason codes, and an optional
+business type. Homepage HTML, raw warnings and evidence stay in the deterministic
+scan. The prompt treats the JSON summary as data and requests plain text for
+operator review. The response cannot change findings, evidence, prices or status.
+
+HTTPS providers use port 443 and a pinned public address with certificate
+verification for the configured host. Mixed public and private DNS answers are
+rejected. Local HTTP uses only literal IPv4 loopback, requires an explicit port,
+and carries no authorization. The client ignores environment proxies and CA
+overrides, declines redirects and retries, and limits the request, response and
+elapsed time. Public provider keys come from the environment. Provider failures
+use a fixed diagnostic.
+
+Generated context is escaped in its own HTML section. An outreach draft is plain
+text and is published separately after the required report. Fairwarn uses an
+exclusive, no-follow temporary file with mode `0600` and an atomic hard link that
+fails if the destination already exists. A draft publication failure preserves
+the deterministic report and its exit status.

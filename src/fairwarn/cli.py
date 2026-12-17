@@ -6,12 +6,19 @@ from dataclasses import replace
 from pathlib import Path
 
 from fairwarn import __version__
+from fairwarn.ai import (
+    build_ai_summary,
+    load_ai_settings,
+    normalize_business_type,
+    request_ai,
+)
 from fairwarn.checks.registry import ACTIVE_REVISIONS, evaluate_checks
 from fairwarn.collector import collect_snapshot
 from fairwarn.comparison import compare_reports, requested_key, requested_target_key
-from fairwarn.errors import FairwarnError, ReportInputError
+from fairwarn.errors import AiUnavailableError, FairwarnError, ReportInputError
 from fairwarn.models import SEVERITY_RANK, ScanReport
 from fairwarn.output import write_report
+from fairwarn.outreach import write_outreach
 from fairwarn.pricing import build_quote, load_price_card
 from fairwarn.render.html_report import render_html
 from fairwarn.render.json_report import render_json
@@ -40,6 +47,22 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--prices", type=Path)
     scan.add_argument("--fail-on", choices=("low", "medium", "high"))
     scan.add_argument("--baseline", type=Path, help="Compare against a saved Fairwarn JSON report.")
+    scan.add_argument(
+        "--ai",
+        action="store_true",
+        help="Send the target host, finding summary, warning codes and optional business type "
+        "to your provider. Review generated text before sharing.",
+    )
+    scan.add_argument(
+        "--ai-base-url",
+        help="Override FAIRWARN_AI_BASE_URL. Local Ollama and LM Studio must listen on "
+        "IPv4 127.0.0.1. For HTTPS set FAIRWARN_AI_API_KEY in the environment.",
+    )
+    scan.add_argument("--ai-model", help="Override FAIRWARN_AI_MODEL.")
+    scan.add_argument("--business-type", help="Optional business type to send with --ai.")
+    scan.add_argument(
+        "--outreach-output", type=Path, help="Write a new plain-text draft with --ai."
+    )
     diff = commands.add_parser("diff", help="Compare two saved Fairwarn JSON reports.")
     diff.add_argument("before")
     diff.add_argument("after")
@@ -82,6 +105,7 @@ def _run_diff(args: argparse.Namespace) -> int:
 
 
 def _run_scan(args: argparse.Namespace) -> int:
+    business_type = _validate_ai_flags(args)
     baseline = load_report(args.baseline) if args.baseline else None
     card = load_price_card(args.prices) if args.prices else None
     if baseline is not None and requested_key(baseline) != requested_target_key(args.url):
@@ -108,8 +132,54 @@ def _run_scan(args: argparse.Namespace) -> int:
     if baseline is not None:
         comparison = compare_reports(baseline, report, ACTIVE_REVISIONS)
         report = replace(report, comparison=comparison)
-    write_report(destination, _render(args, report))
+    outreach = _outreach_destination(args, destination) if args.outreach_output else None
+    ai_text = None
+    if args.ai and (args.format == "html" or outreach is not None):
+        try:
+            settings = load_ai_settings(args.ai_base_url, args.ai_model)
+            summary = build_ai_summary(report, business_type, outreach=outreach is not None)
+            ai_text = request_ai(settings, summary)
+        except AiUnavailableError as exc:
+            _warn(str(exc))
+    context = ai_text.business_context if ai_text is not None else None
+    write_report(destination, _render(args, report, ai_context=context))
+    if outreach is not None and ai_text is not None and ai_text.outreach is not None:
+        try:
+            write_outreach(outreach, report, ai_text.outreach)
+        except (OSError, ValueError):
+            _warn("outreach draft could not be written")
     return int(_breached(findings, args.fail_on))
+
+
+def _validate_ai_flags(args: argparse.Namespace) -> str | None:
+    options = (args.ai_base_url, args.ai_model, args.business_type, args.outreach_output)
+    if not args.ai and any(option is not None for option in options):
+        raise FairwarnError("AI settings and outreach require --ai")
+    if args.outreach_output == Path("-"):
+        raise FairwarnError("--outreach-output requires a file path")
+    if args.ai and args.format == "json" and args.outreach_output is None:
+        raise FairwarnError("--ai with JSON requires --outreach-output")
+    if args.business_type is not None:
+        return normalize_business_type(args.business_type)
+    return None
+
+
+def _outreach_destination(args: argparse.Namespace, destination: str) -> Path | None:
+    outreach = args.outreach_output
+    report_path = None if destination == "-" else Path(destination)
+    try:
+        _refuse_output_collision(str(outreach), (args.baseline, args.prices, report_path))
+        outreach.lstat()
+    except FileNotFoundError:
+        return outreach
+    except (FairwarnError, OSError, ValueError):
+        pass
+    _warn("outreach draft could not be written")
+    return None
+
+
+def _warn(message: str) -> None:
+    print(f"fairwarn: warning: {message}", file=sys.stderr)
 
 
 def _destination(args: argparse.Namespace) -> str:
@@ -118,9 +188,9 @@ def _destination(args: argparse.Namespace) -> str:
     return "fairwarn-report.html" if args.format == "html" else "-"
 
 
-def _render(args: argparse.Namespace, report: ScanReport) -> str:
+def _render(args: argparse.Namespace, report: ScanReport, *, ai_context: str | None = None) -> str:
     if args.format == "html":
-        return render_html(report)
+        return render_html(report, ai_context=ai_context)
     return render_json(report)
 
 

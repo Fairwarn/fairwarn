@@ -28,3 +28,8 @@ class ReportInputError(FairwarnError):
 
 class CheckEvaluationError(FairwarnError):
     pass
+
+
+class AiUnavailableError(FairwarnError):
+    def __init__(self) -> None:
+        super().__init__("AI text is unavailable")

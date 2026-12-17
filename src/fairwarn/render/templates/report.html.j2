@@ -218,6 +218,7 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
   h1, h2, h3, .field-label { break-after: avoid; }
   .summary, .finding-header, .narrative > div, tr { break-inside: avoid; }
 }
+.ai-context { white-space: pre-wrap; overflow-wrap: anywhere; }
 .takeaway { margin-top: 20px; padding: 16px; border: 1px solid var(--border); border-radius: 8px; }
 .covered { display: block; margin-top: 6px; font-size: 0.875em; opacity: 0.75; }
 .state-fixed { color: light-dark(#1B7A3D, #7DD8A0); }
@@ -305,6 +306,13 @@ tfoot td:last-child { border-end-end-radius: var(--radius); }
       {% endfor %}
     </div>
   </section>
+
+  {% if ai_context %}
+  <section aria-labelledby="ai-context-title">
+    <h2 id="ai-context-title">AI-generated context · review before sharing</h2>
+    <p class="ai-context">{{ ai_context | forceescape }}</p>
+  </section>
+  {% endif %}
 
   {% if report.comparison %}
   <section aria-labelledby="comparison-title">

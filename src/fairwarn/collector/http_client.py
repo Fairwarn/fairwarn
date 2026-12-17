@@ -1,4 +1,6 @@
+from collections.abc import Callable
 from contextlib import closing
+from socket import socket
 from time import monotonic
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -52,12 +54,15 @@ class _GuardedTransport(httpx.HTTPTransport):
 
 
 class _DeadlineStream(httpcore.NetworkStream):
-    def __init__(self, stream: httpcore.NetworkStream, deadline: float) -> None:
+    def __init__(
+        self, stream: httpcore.NetworkStream, deadline: float, clock: Callable[[], float]
+    ) -> None:
         self.stream = stream
+        self.clock = clock
         self.deadline = deadline
 
     def _remaining(self, timeout: float | None) -> float:
-        remaining = max(0.0, self.deadline - monotonic())
+        remaining = max(0.0, self.deadline - self.clock())
         return min(remaining, timeout) if timeout is not None else remaining
 
     def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
@@ -67,17 +72,30 @@ class _DeadlineStream(httpcore.NetworkStream):
         return self.stream.read(max_bytes, remaining)
 
     def write(self, buffer: bytes, timeout: float | None = None) -> None:
-        remaining = self._remaining(timeout)
-        if remaining <= 0:
-            raise httpcore.WriteTimeout("HTTP deadline expired")
-        self.stream.write(buffer, remaining)
+        sock = self.stream.get_extra_info("socket")
+        write_deadline = self.clock() + timeout if timeout is not None else self.deadline
+        pending = memoryview(buffer)
+        while pending:
+            remaining = min(write_deadline, self.deadline) - self.clock()
+            if remaining <= 0:
+                raise httpcore.WriteTimeout("HTTP deadline expired")
+            try:
+                sock.settimeout(remaining)
+                sent = sock.send(pending)
+            except TimeoutError as exc:
+                raise httpcore.WriteTimeout(str(exc)) from exc
+            except OSError as exc:
+                raise httpcore.WriteError(str(exc)) from exc
+            if not sent:
+                raise httpcore.WriteError("Connection closed during HTTP write")
+            pending = pending[sent:]
 
     def start_tls(self, ssl_context, server_hostname=None, timeout=None) -> httpcore.NetworkStream:
         remaining = self._remaining(timeout)
         if remaining <= 0:
             raise httpcore.ConnectTimeout("HTTP deadline expired")
         stream = self.stream.start_tls(ssl_context, server_hostname, remaining)
-        return _DeadlineStream(stream, self.deadline)
+        return _DeadlineStream(stream, self.deadline, self.clock)
 
     def get_extra_info(self, info: str):
         return self.stream.get_extra_info(info)
@@ -87,35 +105,62 @@ class _DeadlineStream(httpcore.NetworkStream):
 
 
 class _PinnedBackend(httpcore.NetworkBackend):
-    def __init__(self, validated_ip: str, deadline: float) -> None:
+    def __init__(
+        self,
+        validated_ip: str,
+        deadline: float,
+        clock: Callable[[], float],
+        connect: Callable[[str, int, float], socket],
+    ) -> None:
         self.validated_ip = validated_ip
+        self.clock = clock
+        self.connect = connect
         self.deadline = deadline
 
     def connect_tcp(
         self, host: str, port: int, timeout=None, local_address=None, socket_options=None
     ) -> httpcore.NetworkStream:
-        remaining = self.deadline - monotonic()
+        remaining = self.deadline - self.clock()
         if timeout is not None:
             remaining = min(timeout, remaining)
         if remaining <= 0:
             raise httpcore.ConnectTimeout("HTTP deadline expired")
         try:
-            sock = _connect_public_ip(self.validated_ip, port, remaining)
+            sock = self.connect(self.validated_ip, port, remaining)
         except TimeoutError as exc:
             raise httpcore.ConnectTimeout(str(exc)) from exc
         except OSError as exc:
             raise httpcore.ConnectError(str(exc)) from exc
-        return _DeadlineStream(SyncStream(sock), self.deadline)
+        return _DeadlineStream(SyncStream(sock), self.deadline, self.clock)
 
 
-def _client(validated_ip: str, deadline: float, timeout: float) -> httpx.Client:
-    transport = _GuardedTransport(trust_env=False)
+def pinned_transport(
+    validated_ip: str,
+    deadline: float,
+    *,
+    clock: Callable[[], float],
+    connect: Callable[[str, int, float], socket] | None = None,
+    transport_type: type[httpx.HTTPTransport] = httpx.HTTPTransport,
+) -> httpx.HTTPTransport:
+    transport = transport_type(
+        trust_env=False, limits=httpx.Limits(max_keepalive_connections=0), retries=0
+    )
     # HTTPX does not expose the network backend through its transport constructor.
     transport._pool.close()
     transport._pool = httpcore.ConnectionPool(
         ssl_context=httpx.create_ssl_context(trust_env=False),
         max_keepalive_connections=0,
-        network_backend=_PinnedBackend(validated_ip, deadline),
+        retries=0,
+        network_backend=_PinnedBackend(
+            validated_ip, deadline, clock, connect or _connect_public_ip
+        ),
+    )
+    return transport
+
+
+def _client(validated_ip: str, deadline: float, timeout: float) -> httpx.Client:
+    transport = pinned_transport(
+        validated_ip, deadline, clock=monotonic, transport_type=_GuardedTransport
     )
     return httpx.Client(
         transport=transport, follow_redirects=False, trust_env=False, timeout=timeout
