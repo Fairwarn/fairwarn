@@ -1,0 +1,27 @@
+name: Bug report
+description: Report a reproducible problem with Fairwarn.
+body:
+- type: input
+  attributes:
+    label: Fairwarn version
+  validations:
+    required: true
+- type: dropdown
+  attributes:
+    label: Install method
+    options:
+    - pip
+    - pipx
+    - Docker
+  validations:
+    required: true
+- type: textarea
+  attributes:
+    label: Command with sensitive values removed
+  validations:
+    required: true
+- type: textarea
+  attributes:
+    label: Redacted output
+  validations:
+    required: true
