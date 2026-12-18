@@ -29,7 +29,7 @@ from pathlib import Path
 root, ref = sys.argv[1:]
 def require(condition):
     if not condition:
-        sys.exit(f"Invalid OCI layout for {ref}")
+        sys.exit(f"Invalid OCI layout for {ref} at check {sys._getframe(1).f_lineno}")
 
 def blob(digest):
     require(re.fullmatch(r"sha256:[a-f0-9]{64}", digest))
@@ -74,6 +74,17 @@ build() {
         docker buildx build --target "$target" --platform linux/amd64,linux/arm64 \
             --provenance=mode=max --sbom=true --build-arg VERSION --build-arg REVISION \
             --output "type=oci,dest=$layout,tar=false,name=$ref" .
+        # BuildKit splits the repository and tag across two annotations.
+        jq -e --arg ref "$ref" --arg tag "$tag" '
+          .manifests[0].annotations |= (
+            if .["org.opencontainers.image.ref.name"] == $tag and
+               (.["io.containerd.image.name"] == $ref or
+                .["io.containerd.image.name"] == ("docker.io/library/" + $ref))
+            then .["org.opencontainers.image.ref.name"] = $ref
+            else . end
+          )' "$layout/index.json" >"$layout/index.tmp"
+        mv "$layout/index.tmp" "$layout/index.json"
+        cat "$layout/index.json"
     done
     for target in core pdf; do
         select_target "$target"
