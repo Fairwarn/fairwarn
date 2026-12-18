@@ -35,6 +35,18 @@ def check_workflow(name: str, source: str) -> None:
                 line.strip(),
             )
     for key, job in wf["jobs"].items():
+        environment = job.get("environment", "")
+        if isinstance(environment, dict):
+            environment = environment["name"]
+        permissions = job["permissions"]
+        writes_packages = permissions == "write-all" or (
+            isinstance(permissions, dict) and permissions.get("packages") == "write"
+        )
+        if environment.lower() == "ghcr" or writes_packages:
+            assert (name, key) in {
+                ("release.yml", "docker-publish"),
+                ("release-docker.yml", "recover"),
+            }
         if key != "oci-rehearsal":
             assert "OCI_REGISTRY" not in str(job) and "OCI_RELEASE_FAIL_AFTER" not in str(job)
     assert "OCI_REGISTRY" not in str(wf.get("env"))

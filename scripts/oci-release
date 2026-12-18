@@ -159,7 +159,7 @@ push() {
         if inspect "docker://$OCI_REGISTRY:$tag" >"$tmp/index" 2>"$tmp/error"; then
             check_index
             state[$target]=present
-        elif grep -qi 'manifest unknown' "$tmp/error"; then
+        elif grep -Eiqw '(manifest|name)[ _]unknown' "$tmp/error"; then
             state[$target]=absent
         else
             cat "$tmp/error" >&2

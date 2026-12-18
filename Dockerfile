@@ -28,6 +28,7 @@ RUN test -n "$VERSION" && test -n "$REVISION" && \
     useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin fairwarn && \
     install -d -o 10001 -g 10001 -m 0755 /work && \
     python -m pip uninstall -y pip && \
+    rm -rf /usr/local/lib/python3.13/ensurepip && \
     rm -f /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.13
 ENV PATH=/opt/fairwarn/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp XDG_CACHE_HOME=/tmp
 LABEL org.opencontainers.image.source="https://github.com/Fairwarn/fairwarn" \
