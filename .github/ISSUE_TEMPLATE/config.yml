@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability privately
+    url: https://github.com/Fairwarn/fairwarn/security/advisories/new
+    about: Send reproduction steps privately to the maintainer.
+  - name: Fairwarn documentation
+    url: https://fairwarn.org/docs/
+    about: Find setup instructions and examples.

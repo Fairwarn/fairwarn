@@ -1,8 +1,14 @@
 # Security Policy
 
+## Supported versions
+
+Only the latest 0.x minor release line receives security fixes.
+
 ## Reporting a vulnerability
 
-If you find a security issue in Fairwarn, please report it privately through GitHub's security advisory flow on the `Fairwarn/fairwarn` repository.
+[Report a vulnerability privately](https://github.com/Fairwarn/fairwarn/security/advisories/new) through GitHub Private Vulnerability Reporting. I acknowledge reports in the advisory thread within 7 days. This is the only channel where you can expect a reply.
+
+Examples include passive boundary violations, cross-site scripting in reports, server-side request forgery through redirects and pack loader escapes.
 
 Include a short description of the issue, steps to reproduce it, and the impact you see. Do not open a public issue for an unpatched vulnerability.
 

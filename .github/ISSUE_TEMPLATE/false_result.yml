@@ -1,0 +1,29 @@
+name: False result
+description: Report a missed or incorrect finding.
+body:
+- type: input
+  attributes:
+    label: Check ID
+  validations:
+    required: true
+- type: textarea
+  attributes:
+    label: Expected result
+  validations:
+    required: true
+- type: textarea
+  attributes:
+    label: Actual result
+  validations:
+    required: true
+- type: textarea
+  attributes:
+    label: Redacted excerpt from the saved JSON report
+  validations:
+    required: true
+- type: checkboxes
+  attributes:
+    label: Permission to share
+    options:
+    - label: I own this site or have permission to share this evidence
+      required: true

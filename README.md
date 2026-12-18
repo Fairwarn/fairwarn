@@ -192,6 +192,10 @@ python3 -m venv .venv
 
 `./scripts/check` runs `pytest`, `ruff check`, `ruff format --check`, `mypy`, and a wheel/sdist build.
 
+## Contributing and security
+
+See [Contributing](CONTRIBUTING.md) to propose a check or report a false result. Follow the [security policy](SECURITY.md) to report a vulnerability privately.
+
 ## License
 
 Licensed under [AGPL-3.0-or-later](LICENSE).

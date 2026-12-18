@@ -6,6 +6,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Contribution guidelines, issue forms and a pull request checklist.
+
+### Changed
+
+- GitHub Actions now use pinned commit SHAs and per-job permissions. CI checks each pull request commit for an author sign-off.
+
 ## [0.3.1] - 2026-12-18
 
 ### Fixed

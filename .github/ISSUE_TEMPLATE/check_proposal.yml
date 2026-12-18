@@ -1,0 +1,18 @@
+name: Check proposal
+description: Suggest a check that uses existing evidence.
+body:
+- type: textarea
+  attributes:
+    label: Which collected data would the check read?
+  validations:
+    required: true
+- type: textarea
+  attributes:
+    label: Citation supporting the check
+  validations:
+    required: true
+- type: textarea
+  attributes:
+    label: Why does the check need no additional requests?
+  validations:
+    required: true
