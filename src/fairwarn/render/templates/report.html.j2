@@ -442,7 +442,7 @@ tfoot { display: table-row-group; }
       <h3>Checks that could not be assessed</h3>
       <ul>
         {% for check_name, check_id, reason in incomplete_checks %}
-        <li>{% if pack_namespace(check_id) %}<span class="pill custom">Custom check ({{ pack_namespace(check_id) }})</span> {% endif %}{{ check_name }} (<code>{{ check_id }}</code>){% if reason %}. {{ reason }}{% endif %}</li>
+        <li>{% if pack_namespace(check_id) %}<span class="pill custom">Custom check ({{ pack_namespace(check_id) }})</span> {% endif %}{% if check_name != check_id %}{{ check_name }} ({% endif %}<code>{{ check_id }}</code>{% if check_name != check_id %}){% endif %}{% if reason %}. {{ reason }}{% endif %}</li>
         {% endfor %}
       </ul>
     </div>

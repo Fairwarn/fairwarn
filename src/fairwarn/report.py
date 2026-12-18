@@ -35,7 +35,11 @@ def build_scan_report(
         __version__,
         snapshot.target_input,
         snapshot.https.final_url
-        or (snapshot.http_probe.final_url if snapshot.http_probe else None),
+        or (
+            snapshot.http_probe.final_url
+            if snapshot.http_probe and not snapshot.https_fetch_inconclusive
+            else None
+        ),
         snapshot.scanned_at_utc,
         PASSIVE_NOTICE,
         NOT_CHECKED,
