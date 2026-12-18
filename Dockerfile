@@ -22,6 +22,8 @@ FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9
 ARG VERSION
 ARG REVISION
 RUN test -n "$VERSION" && test -n "$REVISION" && \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade --no-install-recommends -y && \
+    rm -rf /var/lib/apt/lists/* && \
     groupadd --system --gid 10001 fairwarn && \
     useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin fairwarn && \
     install -d -o 10001 -g 10001 -m 0755 /work && \
