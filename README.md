@@ -1,39 +1,147 @@
-# Fairwarn
+<div align="center">
 
-Fairwarn checks a domain's public external footprint without touching internal paths or running active probes.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.png">
+  <img alt="Fairwarn — Passive external exposure reports for web domains" src="docs/assets/banner-dark.png" width="100%">
+</picture>
+
+<p>
+  <a href="https://pypi.org/project/fairwarn/"><img alt="PyPI" src="https://img.shields.io/pypi/v/fairwarn?style=flat-square&color=f59e0b&labelColor=0f172a"></a>
+  <a href="https://pypi.org/project/fairwarn/"><img alt="Python 3.11+" src="https://img.shields.io/pypi/pyversions/fairwarn?style=flat-square&color=1e293b&labelColor=0f172a"></a>
+  <a href="LICENSE"><img alt="AGPL-3.0-or-later" src="https://img.shields.io/badge/license-AGPL--3.0--or--later-1e293b?style=flat-square&labelColor=0f172a"></a>
+</p>
+
+<p>
+  <strong>Strictly passive website security reports for developers, freelancers, and agencies.</strong><br>
+  27 deterministic checks · OWASP, RFC &amp; CWE citations · Zero-JS HTML, PDF &amp; JSON · Before/after diffs
+</p>
+
+<p>
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#passive-only-guarantee">Passive Guarantee</a> ·
+  <a href="#what-it-checks">27 Checks</a> ·
+  <a href="#client-deliverables">Deliverables</a> ·
+  <a href="#exit-codes">Exit Codes</a>
+</p>
+
+</div>
+
+---
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/report-preview-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/report-preview-light.png">
+  <img alt="Fairwarn zero-JS HTML report preview showing severity summary, executive takeaway, and plain-English finding card" src="docs/assets/report-preview-dark.png" width="100%">
+</picture>
+
+<p align="center">
+  <em>Actual Fairwarn zero-JS HTML report rendered offline — automatic Light/Dark mode, optional studio branding, remediation quote table, and OWASP/RFC/CWE citations.</em>
+</p>
+
+## Quickstart
+
+Requires **Python 3.11+**. Run directly with [`uv`](https://docs.astral.sh/uv/) or install from PyPI:
+
+```sh
+# Scan one site (writes fairwarn-report.html)
+uvx fairwarn scan https://example.com
+
+# Or install and attach a studio brand + price card
+pip install fairwarn
+fairwarn scan https://example.com --brand studio.yaml --prices prices.yaml --output report.html
+```
+
+Common workflows:
+
+```sh
+# Structured JSON for CI gates or baseline diffs
+fairwarn scan https://example.com --format json --output before.json --fail-on high
+
+# Offline before/after diff (proves which findings are actually fixed)
+fairwarn diff before.json after.json --output changed.html
+
+# Batch scan a client list into one folder + summary index.html
+fairwarn batch clients.txt --out-dir reports/ --brand studio.yaml --prices prices.yaml
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/how-it-works-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/how-it-works-light.svg">
+  <img alt="Fairwarn passive pipeline: 1 domain or list to DNS/TLS/homepage GET to 27 cited checks to HTML, PDF, and JSON client reports" src="docs/assets/how-it-works-dark.svg" width="100%">
+</picture>
 
 ## Passive-only guarantee
 
-Fairwarn only reads what a site already exposes in normal public responses and DNS records. It never guesses URLs, walks wordlists, brute-forces endpoints, or sends exploit payloads.
+Fairwarn only reads what a site already exposes in normal public responses and DNS records. Private, loopback, link-local, and reserved IPs are blocked at connection time with pinned DNS resolution.
 
-## Development
+| Fairwarn reads | Fairwarn never does |
+| :--- | :--- |
+| Public DNS records (`A`, `AAAA`, `CAA`, `DNSKEY`, `TXT`) | Guess paths, walk wordlists, or crawl links |
+| One `GET` to the homepage (plus `http://` redirect probe) | Fetch subresources or execute JavaScript |
+| TLS certificate and negotiated protocol version | Brute-force logins, ports, or endpoints |
+| Public response headers, cookie flags, and homepage HTML | Send exploit payloads or touch internal hosts |
 
-Requires Python 3.11 or newer.
+## What it checks
 
-```sh
-python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
-./scripts/check
+Fairwarn runs **27 deterministic checks** across four areas. Every report tracks per-check coverage (`assessed`, `skipped`, `error`), so truncated pages or missing DNS answers are reported explicitly instead of silently passing.
+
+| Category | Checks covered |
+| :--- | :--- |
+| **TLS & HTTPS** | HTTPS availability, HTTP-to-HTTPS redirect, weak TLS versions, expired / expiring / mismatched / untrusted certificates |
+| **Headers & Cookies** | HSTS presence & `max-age`, CSP, framing protection (`frame-ancestors` / `X-Frame-Options`), `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, insecure cookie flags (`Secure` / `HttpOnly`), server version header leaks |
+| **DNS & Email Auth** | SPF presence & validity, DMARC presence & policy strength, host-scoped `CAA`, registrable-domain `DNSKEY` (DNSSEC) |
+| **Homepage & Assets** | Mixed static content, third-party scripts/stylesheets missing Subresource Integrity (SRI), insecure `http://` form actions on HTTPS pages, CMS version exposure, offline outdated/EOL CMS check |
+
+## Client deliverables
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Branded zero-JS HTML</h3>
+      Loads 100% offline with zero JavaScript, strict Content Security Policy, and Light/Dark support. Pass <code>--brand studio.yaml</code> for your studio name, metadata-stripped PNG/JPEG logo, contact CTA, and footer.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Scoped remediation quotes</h3>
+      Pass <code>--prices prices.yaml</code> to map findings to your studio's six fix packages (<code>tls-hardening</code>, <code>security-headers</code>, <code>email-auth</code>, <code>dns-hardening</code>, <code>server-hardening</code>, <code>cms-hardening</code>).
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Batch scanning</h3>
+      <code>fairwarn batch clients.txt --out-dir reports/</code> scans up to 100 targets with bounded concurrency (4), per-host/IP pacing (1s), a 3-failure circuit breaker, and an exclusive <code>index.html</code> summary.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Offline PDF export</h3>
+      Optional <code>pip install 'fairwarn[pdf]'</code> extra renders branded reports and diffs to PDF offline with external URL fetching disabled. Core installs stay lightweight with zero native deps.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Before / after diffs</h3>
+      <code>fairwarn diff before.json after.json</code> (or <code>scan --baseline</code>) classifies each finding as <code>Fixed</code>, <code>Remaining</code>, <code>New</code>, or <code>Could not verify</code> — never claiming a fix unless the newer scan proves the check ran cleanly.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Optional BYO AI (off by default)</h3>
+      Opt in with <code>--ai</code> using any OpenAI-compatible HTTPS API or local <code>127.0.0.1</code> Ollama / LM Studio endpoint to add plain-English business context or an outreach draft. Never alters findings or JSON evidence.
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><strong>Example configs &amp; commands (<code>studio.yaml</code>, <code>prices.yaml</code>, PDF, BYO AI)</strong></summary>
+
+#### `studio.yaml` (`--brand`)
+```yaml
+name: Studio Nome
+contact_url: https://studio.example/contact
+cta_label: Book remediation
+logo_path: logo.png
+footer_text: Studio Nome · Web Security & Maintenance
 ```
+`contact_url` accepts only `https://` public hosts or `mailto:` addresses. Logos must be real PNG or JPEG files up to 100 KiB and 1024 px per axis (metadata-stripped and re-encoded; no SVG or animated images).
 
-`./scripts/check` runs `pytest`, `ruff check`, `ruff format --check`, and a package build.
-
-## License
-
-Licensed under [AGPL-3.0-or-later](LICENSE).
-
-## Scan a site
-
-```sh
-fairwarn scan https://example.com
-fairwarn scan https://example.com --format json --output report.json --fail-on high
-fairwarn scan https://example.com --output report.html --prices prices.yaml
-fairwarn scan https://example.com --format html --output -
-```
-
-HTML defaults to `fairwarn-report.html`; JSON defaults to standard output. The optional
-price card maps fix packages to one currency:
-
+#### `prices.yaml` (`--prices`)
 ```yaml
 currency: USD
 packages:
@@ -41,143 +149,49 @@ packages:
     name: HTTPS and TLS hardening
     summary: Fix certificates and redirects.
     price: "250.00"
+  security-headers:
+    name: Security headers and cookies
+    summary: Configure HSTS, CSP, framing, and cookie flags.
+    price: "350.00"
 ```
 
-`--fail-on low`, `medium`, or `high` returns exit code 1 when a finding meets the
-threshold. Errors return 2. The scan is passive and does not fetch subresources or
-execute JavaScript.
-
-## Scan a client list
-
+#### Offline PDF export
 ```sh
-fairwarn batch clients.txt --out-dir reports/
-fairwarn batch clients.txt --out-dir reports/ --brand studio.yaml --prices prices.yaml --fail-on medium
-```
-
-`batch` scans every URL in a UTF-8 text file, one per line, and writes each target's
-HTML report plus a summary `index.html` into an existing output directory. Blank
-lines and lines starting with `#` are ignored; a leading byte-order mark is
-tolerated. Duplicate targets after normalization run once, and their rows link to
-the first report. A line whose URL carries credentials (`https://user:pass@example.com`)
-is rejected during preflight, before any connection is made.
-
-The output directory must already exist. Fairwarn creates `index.html` and each
-`<slug>-<sha256>.html` report exclusively and refuses to replace anything already
-there, including the list, brand, logo, and price inputs. Reuse needs a fresh
-directory, because an interrupted run can leave the index reservation behind.
-
-Lists are bounded at 100 targets of 2048 bytes each in a 256 KiB file. Up to 4
-targets run concurrently, each still bounded by the usual 30-second scan budget,
-with the whole run capped at 15 minutes. Connections to the same hostname or IP
-address are spaced at least one second apart, including across redirects, and both
-handshake attempts of a certificate fallback hold their own spacing. After three
-identical consecutive network failures the run stops scheduling new targets and
-marks the rest not run. One Ctrl-C stops admission, lets started scans settle, and
-still publishes the index.
-
-Exit codes follow a fixed order: 2 when any target failed or did not run, the run
-was interrupted, or the index could not be published; otherwise 1 when any written
-report breaches `--fail-on`; otherwise 0. A scan that wrote a report with
-incomplete check coverage or collection warnings still counts as completed.
-
-## Saved reports
-
-`--format json` writes a saved report with the scan fields plus `schema_version`,
-`check_coverage`, and, when a comparison ran, `comparison`. `check_coverage` records one
-assessment per check: the check revision, whether the predicate ran (`assessed`,
-`skipped`, or `error`), and a fixed reason code when it did not. Keep saved reports;
-they are the input for comparisons.
-
-## Compare a follow-up scan
-
-```sh
-fairwarn scan https://example.com --baseline before.json --format json --output after.json
-fairwarn diff before.json after.json --output changed.html
-fairwarn diff before.json after.json --format json --fail-on medium
-```
-
-`scan --baseline` collects a fresh scan and compares it against a saved report in one
-step. `diff` compares two saved reports offline; it makes no network requests. Both
-commands need the same requested target. Mismatched landing URLs exit 2.
-
-A finding is `Fixed` only when the later report proves the check ran and found nothing.
-Otherwise the entry is `Could not verify` with the reason: for two v0.1 reports (which
-have no per-check coverage), a missing finding is never claimed as fixed. `Remaining`
-means both reports have the finding; `New` needs proof the earlier scan assessed the
-check cleanly. `--fail-on` still looks only at the current findings, including ones
-whose comparison state is uncertain.
-
-Reports before 0.2 load as before: same fields, no schema or coverage keys. A diff of
-two such reports adds only the `comparison` block to the later report's JSON.
-
-## Add AI context or draft outreach
-
-AI is off by default. Opt in with `scan --ai` to send the target host, deterministic
-finding summary, collection warning codes, and optional `--business-type` to your
-OpenAI-compatible provider. Review the generated text before sharing it.
-
-Set `FAIRWARN_AI_BASE_URL` (for example, `https://api.openai.com/v1`) and
-`FAIRWARN_AI_MODEL`. `--ai-base-url` and `--ai-model` override those two settings.
-For HTTPS providers, set `FAIRWARN_AI_API_KEY` in the environment. Local Ollama or
-LM Studio must listen on IPv4 `127.0.0.1`. Use an HTTP base URL with an explicit
-port, for example `http://127.0.0.1:11434/v1` for Ollama. Local HTTP omits the key.
-
-```sh
-fairwarn scan https://example.com --ai --business-type "Bakery"
-fairwarn scan https://example.com --ai --outreach-output pitch.txt
-fairwarn scan https://example.com --format json --ai --outreach-output pitch.txt
-```
-
-HTML labels the generated business context. JSON stays deterministic and requires
-an outreach path when AI is enabled. The optional draft goes into a separate new
-file after the report is written. Use an unused path because Fairwarn refuses to
-replace an existing draft. Provider and draft failures warn on stderr and leave
-the report and its scan exit status available.
-
-## Export a PDF
-
-Install the optional extra with `pip install 'fairwarn[pdf]'` and follow the
-[WeasyPrint native library instructions](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html#installation)
-for your platform.
-
-```bash
-fairwarn scan example.com --format pdf --brand studio.yaml --prices prices.yaml
+pip install 'fairwarn[pdf]'
+fairwarn scan https://example.com --format pdf --brand studio.yaml --prices prices.yaml
 fairwarn diff before.json after.json --format pdf --output changed.pdf
 ```
+See the [WeasyPrint native library guide](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html#installation) for OS packages.
 
-Both commands default to `fairwarn-report.pdf`. Use `--output PATH` to choose a
-file or `--output -` to write PDF bytes to stdout. PDF rendering uses local fonts
-and the embedded brand logo. Contact and citation links remain clickable.
-If the extra or native libraries are missing, Fairwarn exits 2 with an install
-hint before reading inputs, collecting scan data, or creating an output file.
+#### Optional BYO AI context & outreach
+```sh
+export FAIRWARN_AI_BASE_URL="http://127.0.0.1:11434/v1"
+export FAIRWARN_AI_MODEL="llama3.2"
 
-## Brand an HTML or PDF report
+fairwarn scan https://example.com --ai --business-type "Dental clinic" --outreach-output pitch.txt
+```
+For HTTPS providers, also set `FAIRWARN_AI_API_KEY`. Provider errors warn on stderr without discarding the deterministic report.
+
+</details>
+
+## Exit codes
+
+| Code | Meaning |
+| :---: | :--- |
+| `0` | Scan or diff completed cleanly (no `--fail-on` threshold breached) |
+| `1` | One or more findings met or exceeded `--fail-on low\|medium\|high` |
+| `2` | Invalid arguments, missing PDF extra, collection/batch failure, or target mismatch |
+
+## Development
 
 ```sh
-fairwarn scan https://example.com --brand studio.yaml
-fairwarn diff before.json after.json --brand studio.yaml --output changed.html
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+./scripts/check
 ```
 
-`--brand` works with HTML and PDF output. Using `--format json --brand` exits 2 before any
-scan or file is read. The brand file is a flat UTF-8 YAML mapping:
+`./scripts/check` runs `pytest`, `ruff check`, `ruff format --check`, `mypy`, and a wheel/sdist build.
 
-```yaml
-name: Studio Nome
-contact_url: https://studio.example/contact
-cta_label: Talk to us
-logo_path: logo.png
-footer_text: Studio Nome · Porto
-```
+## License
 
-`name` is required (100 characters at most). `contact_url` accepts only absolute
-`https://` links to a public host or `mailto:` addresses; `javascript:`, `data:`,
-and `http:` links are rejected. `cta_label` (60 characters) needs a contact URL
-and defaults to "Contact agency". `logo_path` is a relative path inside the brand
-file's directory; the logo must be a real PNG or JPEG up to 100 KiB and 1024
-pixels per axis — Fairwarn checks magic bytes and full decodes, strips metadata,
-re-encodes the pixels, and embeds them as a data URL. SVG files, animations, and
-oversized images are rejected. `footer_text` is one line of up to 240 characters.
-A brand with an embedded logo widens the report CSP to `img-src data:`; without
-one the CSP stays `img-src 'none'`. Agency text is escaped and never appears in
-JSON output or AI requests. The contact link carries `rel="noopener noreferrer"`
-and the report still loads fully offline with no JavaScript.
+Licensed under [AGPL-3.0-or-later](LICENSE).

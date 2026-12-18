@@ -23,7 +23,9 @@ jobs:
           python-version: "3.13"
       - name: Create audit virtualenv
         run: python -m venv .audit-venv
-      - name: Install package and pip-audit
-        run: .audit-venv/bin/python -m pip install '.[dev,pdf]' 'pip-audit==2.10.0'
+      - name: Install dependencies and pip-audit
+        run: |
+          .audit-venv/bin/python -m pip install '.[dev,pdf]' 'pip-audit==2.10.0'
+          .audit-venv/bin/python -m pip uninstall -y fairwarn
       - name: Audit installed dependencies
         run: .audit-venv/bin/python -m pip_audit --strict --vulnerability-service pypi
