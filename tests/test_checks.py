@@ -180,6 +180,7 @@ HTTP_SERVING = {
 }
 HTTP_FALLBACK = probe(**HTTP_SERVING)
 BROKEN_HTTPS = https(
+    failure_code="connect_failure",
     error="Connection refused",
     final_url=None,
     status_code=None,
@@ -976,8 +977,7 @@ def test_plain_http_homepage_gets_scheme_independent_checks(hsts):
         headers=(("server", "Apache/2.4"), *hsts),
         body_text=GENERATOR_PAGE.body_text + MIXED_PAGE.body_text,
     )
-    refused = replace(BROKEN_HTTPS, failure_code="connect_failure")
-    assert set(ids(run_all_checks(snapshot(https=refused, http_probe=page)))) == {
+    assert set(ids(run_all_checks(snapshot(https=BROKEN_HTTPS, http_probe=page)))) == {
         "http-no-https-redirect",
         "https-unavailable",
         "missing-csp",
@@ -1815,3 +1815,10 @@ def test_https_read_timeout_after_handshake_leaves_homepage_unassessed():
     ):
         entry = run.check_coverage[key]
         assert (entry.status, entry.reason) == ("error", "http_error")
+
+
+def test_unclassified_https_failure_without_handshake_keeps_http_fallback():
+    failed = replace(BROKEN_HTTPS, failure_code=None)
+    snap = snapshot(https=failed, http_probe=HTTP_FALLBACK, tls=None)
+    assert snap.homepage_response is HTTP_FALLBACK
+    assert "https-unavailable" in by_id(evaluate_checks(snap))
