@@ -54,13 +54,10 @@ _SPECIFIC_ISSUES = ("redirect_limit", "homepage_blocked")
 
 
 def homepage_issue(snapshot: PassiveSnapshot) -> CoverageReason:
-    """Classify why no homepage response could be selected for the snapshot.
-
-    Redirect limits and blocked responses outrank generic HTTP failures even when
-    the generic failure is on the HTTPS fetch and the fallback probe carries the
-    specific one, because the probe is still eligible to supply the homepage.
-    """
+    """Prefer specific errors only from requests eligible to supply the homepage."""
     https_issue = fetch_issue(snapshot.https)
+    if snapshot.https_fetch_inconclusive:
+        return https_issue or "http_error"
     probe_issue = fetch_issue(snapshot.http_probe)
     for issue in (https_issue, probe_issue):
         if issue in _SPECIFIC_ISSUES:
