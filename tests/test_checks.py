@@ -915,6 +915,7 @@ CHECK_SOURCES = {
     "email.py",
     "cms.py",
     "dns.py",
+    "packs.py",
 }
 
 

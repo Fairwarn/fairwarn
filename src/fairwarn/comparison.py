@@ -1,6 +1,6 @@
 """Target identity and deterministic comparison of two saved scan reports."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC
 from ipaddress import ip_address
@@ -168,6 +168,22 @@ def landing_key(url: str | None) -> TargetKey | None:
     # stay distinct from their default-port spellings.
     port_key = None if port == (443 if parts.scheme == "https" else 80) else port
     return TargetKey(host, port_key, _request_path_query(url))
+
+
+def with_pack_revisions(
+    active: Mapping[str, int], reports: Sequence[ScanReport]
+) -> Mapping[str, int]:
+    """Extend the active revisions with the pack checks the reports carry.
+
+    Later reports win, so a diff over (before, after) compares by the after
+    report's revision for every custom check.
+    """
+    merged = dict(active)
+    for report in reports:
+        for check_id, entry in (report.check_coverage or {}).items():
+            if check_id.startswith("custom-"):
+                merged[check_id] = entry.revision
+    return merged
 
 
 def _is_schema_two(report: ScanReport) -> bool:

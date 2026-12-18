@@ -19,11 +19,13 @@ from hypothesis import strategies as st
 from PIL import Image, PngImagePlugin
 
 import fairwarn.branding as branding
+import fairwarn.checks.packs as packs_module
 import fairwarn.checks.page as page
 from fairwarn.branding import BrandProfile, load_brand
 from fairwarn.checks.cms import HTML_WHITESPACE, load_cms_table
 from fairwarn.checks.headers import header_values, parse_max_age
 from fairwarn.checks.leaks import cookie_flag_evidence
+from fairwarn.checks.packs import CheckPack, PackLeaf
 from fairwarn.checks.page import ResourceRef, evaluate_page
 from fairwarn.checks.registry import load_catalog
 from fairwarn.config import (
@@ -33,7 +35,7 @@ from fairwarn.config import (
     MAX_REPORT_BYTES,
     MAX_REPORT_DEPTH,
 )
-from fairwarn.errors import BrandError, ReportInputError
+from fairwarn.errors import BrandError, PackError, ReportInputError
 from fairwarn.models import (
     CheckAssessment,
     Citation,
@@ -47,6 +49,7 @@ from fairwarn.models import (
     QuoteSummary,
     ScanReport,
 )
+from fairwarn.pack_loader import parse_pack
 from fairwarn.report_input import load_report
 
 # Text that every prose field stores unchanged: no controls, surrogates or bidi marks.
@@ -1114,3 +1117,105 @@ def test_adversarial_body_cap_counts_one_parse():
     assert len(calls) == 1
     assert findings == []
     assert set(coverage.values()) == {CheckAssessment(1, "skipped", "truncated_body")}
+
+
+# --- pack loader properties ------------------------------------------------
+
+
+PACK_SCALARS = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.integers(-(10**6), 10**6),
+    st.floats(allow_nan=False, allow_infinity=False),
+    st.text(st.characters(exclude_categories=("Cs",)), max_size=24),
+)
+
+
+def yaml_trees():
+    return st.recursive(
+        PACK_SCALARS,
+        lambda children: st.one_of(
+            st.lists(children, max_size=4),
+            st.dictionaries(PACK_SCALARS, children, max_size=4),
+        ),
+        max_leaves=30,
+    )
+
+
+@given(yaml_trees())
+def test_arbitrary_yaml_documents_give_a_pack_or_a_pack_error(tree):
+    text = yaml.safe_dump(tree, allow_unicode=True)
+    try:
+        pack = parse_pack(text.encode("utf-8"), "property.yaml")
+    except PackError:
+        return
+    assert isinstance(pack, CheckPack)
+    assert pack.ref.namespace and pack.checks
+
+
+MATCHER_CASES = [
+    ("present", None),
+    ("absent", None),
+    ("equals", "abc"),
+    ("not_equals", "abc"),
+    ("contains", "bc"),
+    ("not_contains", "bc"),
+    ("prefix", "ab"),
+    ("not_prefix", "ab"),
+    ("suffix", "bc"),
+    ("not_suffix", "bc"),
+    ("one_of", ("a", "b")),
+    ("not_one_of", ("a", "b")),
+    ("count_gte", 1),
+    ("count_lte", 2),
+]
+
+UP_MATCHERS = frozenset(
+    {"present", "equals", "contains", "prefix", "suffix", "one_of", "count_gte"}
+)
+
+
+def matcher_oracle(matcher, value, values, ignore_case):
+    if matcher == "present":
+        return len(values) > 0
+    if matcher == "absent":
+        return len(values) == 0
+    if matcher == "count_gte":
+        return len(values) >= value
+    if matcher == "count_lte":
+        return len(values) <= value
+    compared = values
+    expected = value
+    if ignore_case:
+        compared = [entry.casefold() for entry in values]
+        expected = (
+            expected.casefold()
+            if isinstance(expected, str)
+            else tuple(item.casefold() for item in expected)
+        )
+    if matcher in ("equals", "not_equals"):
+        hit = any(entry == expected for entry in compared)
+    elif matcher in ("contains", "not_contains"):
+        hit = any(expected in entry for entry in compared)
+    elif matcher in ("prefix", "not_prefix"):
+        hit = any(entry.startswith(expected) for entry in compared)
+    elif matcher in ("suffix", "not_suffix"):
+        hit = any(entry.endswith(expected) for entry in compared)
+    else:
+        options = set(expected)
+        hit = any(entry in options for entry in compared)
+    return hit if matcher in UP_MATCHERS else not hit
+
+
+@given(
+    st.sampled_from(MATCHER_CASES),
+    st.lists(st.text(st.characters(exclude_categories=("Cs",)), max_size=12), max_size=4),
+    st.booleans(),
+)
+def test_matcher_results_match_a_reference_oracle(case, values, ignore_case):
+    matcher, value = case
+    observed = tuple(values)
+    leaf = PackLeaf("header", "x-foo", matcher, value, ignore_case)
+    result = packs_module._matcher_result(leaf, observed)
+    assert isinstance(result, bool)
+    assert result == matcher_oracle(matcher, value, observed, ignore_case)

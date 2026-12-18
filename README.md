@@ -126,6 +126,16 @@ Fairwarn runs **27 deterministic checks** across four areas. Every report tracks
 | **DNS & Email Auth** | SPF presence & validity, DMARC presence & policy strength, host-scoped `CAA`, registrable-domain `DNSKEY` (DNSSEC) |
 | **Homepage & Assets** | Mixed static content, third-party scripts/stylesheets missing Subresource Integrity (SRI), insecure `http://` form actions on HTTPS pages, CMS version exposure, offline outdated/EOL CMS check |
 
+## Custom check packs
+
+Agencies can attach their own house rules to any scan without forking the check catalog. Pass one to four declarative YAML files with `--pack` on `scan` or `batch`; every pack check reads only the data the collector already gathered, requests nothing new, and reports its own coverage row so a missing observation never reads as a pass.
+
+```sh
+fairwarn scan https://client.example --pack acme.yaml
+```
+
+Pack checks use a closed matcher vocabulary (no regex, no globs, no code), appear in HTML, PDF and JSON as **Custom check (namespace)**, round-trip through saved reports and `fairwarn diff` by revision, and can be priced like built-in fix packages. A broken pack is rejected with exit 2 before any network activity. See [docs/packs.md](docs/packs.md) for the format and [`examples/packs/agency-baseline.yaml`](examples/packs/agency-baseline.yaml) for a working three-check pack.
+
 ## Client deliverables
 
 <table>

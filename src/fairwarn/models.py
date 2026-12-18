@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from ipaddress import ip_address
 from typing import Literal, get_args
+from urllib.parse import urlsplit
 
 from publicsuffixlist import PublicSuffixList
 
@@ -11,6 +12,7 @@ from fairwarn.config import MAX_EVIDENCE_CHARS
 
 Severity = Literal["high", "medium", "low"]
 Confidence = Literal["confirmed", "likely"]
+FindingSource = Literal["builtin", "pack"]
 SEVERITY_RANK: dict[Severity, int] = {"high": 3, "medium": 2, "low": 1}
 
 AssessmentStatus = Literal["assessed", "skipped", "error"]
@@ -52,6 +54,32 @@ COVERAGE_REASONS = frozenset(get_args(CoverageReason))
 
 ICANN_SUFFIXES = PublicSuffixList(accept_unknown=False, only_icann=True)
 HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII)
+PACK_NAMESPACE_PATTERN = re.compile(r"[a-z][a-z0-9]{1,23}", re.ASCII)
+PACK_VERSION_PATTERN = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+-]{0,31}", re.ASCII)
+PACK_CHECK_ID_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?", re.ASCII)
+PACK_ID_PATTERN = re.compile(
+    r"custom-([a-z][a-z0-9]{1,23})-([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)", re.ASCII
+)
+
+
+def pack_namespace(finding_id: str) -> str | None:
+    """The pack namespace of a custom-<namespace>-<id> finding ID, else None."""
+    match = PACK_ID_PATTERN.fullmatch(finding_id)
+    return match.group(1) if match else None
+
+
+def safe_citation_url(url: str) -> bool:
+    """True when a citation URL is a safe https:// link with a host."""
+    try:
+        parts = urlsplit(url)
+        return (
+            parts.scheme == "https"
+            and bool(parts.hostname)
+            and "@" not in parts.netloc
+            and not any(ord(c) < 32 or ord(c) == 127 for c in url)
+        )
+    except ValueError:
+        return False
 
 
 def normalize_dns_name(host: str) -> str | None:
@@ -197,6 +225,14 @@ class Finding:
     evidence: str
     citations: tuple[Citation, ...]
     fix_package: str
+    source: FindingSource = "builtin"
+
+
+@dataclass(frozen=True)
+class PackRef:
+    namespace: str
+    version: str
+    sha256: str
 
 
 @dataclass(frozen=True)
@@ -275,6 +311,7 @@ class ScanReport:
     schema_version: Literal[2] | None = None
     check_coverage: dict[str, CheckAssessment] | None = None
     comparison: Comparison | None = None
+    packs: tuple[PackRef, ...] | None = None
 
 
 _EVIDENCE_CONTROLS = dict.fromkeys(

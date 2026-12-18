@@ -1,4 +1,4 @@
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from importlib.resources import files
 from types import MappingProxyType
@@ -12,7 +12,8 @@ from fairwarn.checks.dns import evaluate_dns
 from fairwarn.checks.email import check_email, email_coverage
 from fairwarn.checks.headers import check_headers, headers_coverage
 from fairwarn.checks.leaks import check_leaks, leaks_coverage
-from fairwarn.checks.page import check_page, evaluate_page
+from fairwarn.checks.packs import CheckPack, evaluate_pack
+from fairwarn.checks.page import check_page, evaluate_page, observe_page
 from fairwarn.checks.tls import check_tls, tls_coverage
 from fairwarn.errors import CheckEvaluationError, FairwarnError
 from fairwarn.models import (
@@ -129,15 +130,18 @@ def run_all_checks(snapshot: PassiveSnapshot) -> tuple[Finding, ...]:
     return evaluate_checks(snapshot).findings
 
 
-def evaluate_checks(snapshot: PassiveSnapshot) -> CheckRun:
+def evaluate_checks(snapshot: PassiveSnapshot, packs: Sequence[CheckPack] = ()) -> CheckRun:
     catalog = load_catalog()
     findings: list[Finding] = []
     coverage: dict[str, CheckAssessment] = {}
     table = load_cms_table()
+    # One homepage parse feeds the built-in page checks and every pack check.
+    observation = observe_page(snapshot)
 
     def collect(
         evaluation: Callable[[], tuple[list[Finding], dict[str, CheckAssessment]]],
         name: str,
+        revisions: Mapping[str, int] = CHECK_REVISIONS,
     ) -> None:
         try:
             emitted, entries = evaluation()
@@ -148,17 +152,25 @@ def evaluate_checks(snapshot: PassiveSnapshot) -> CheckRun:
         findings.extend(emitted)
         emitted_ids = {finding.id for finding in emitted}
         for check_id, entry in entries.items():
-            revision = CHECK_REVISIONS[check_id]
+            revision = revisions.get(check_id)
+            if revision is None:
+                raise CheckEvaluationError(f"check {check_id} has no revision")
             if check_id in emitted_ids:
                 entry = CheckAssessment(revision, "assessed", None)
             else:
                 entry = replace(entry, revision=revision)
+            if check_id in coverage:
+                raise CheckEvaluationError(f"check id {check_id} collides with another check")
             coverage[check_id] = entry
 
     for check, coverage_fn in _CHECKS:
         collect(lambda: (check(snapshot, catalog), coverage_fn(snapshot)), check.__name__)
-    collect(lambda: evaluate_page(snapshot, catalog, table), evaluate_page.__name__)
+    collect(lambda: evaluate_page(snapshot, catalog, table, observation), evaluate_page.__name__)
     collect(lambda: evaluate_dns(snapshot, catalog), evaluate_dns.__name__)
+    for pack in packs:
+        revisions = MappingProxyType({c.meta.id: c.revision for c in pack.checks})
+        pack_name = f"pack {pack.ref.namespace}"
+        collect(lambda: evaluate_pack(snapshot, observation, pack), pack_name, revisions)
     ordered = sorted(findings, key=lambda finding: (-SEVERITY_RANK[finding.severity], finding.id))
     return CheckRun(tuple(ordered), {check_id: coverage[check_id] for check_id in sorted(coverage)})
 

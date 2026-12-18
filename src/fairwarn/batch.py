@@ -3,6 +3,7 @@
 import hashlib
 import re
 import threading
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -11,6 +12,7 @@ from typing import Literal, Protocol, cast
 from urllib.parse import urlsplit
 
 from fairwarn.branding import BrandProfile
+from fairwarn.checks.packs import CheckPack
 from fairwarn.checks.registry import evaluate_checks
 from fairwarn.collector import collect_snapshot
 from fairwarn.collector.net_guard import normalize_target_url
@@ -33,7 +35,7 @@ from fairwarn.errors import (
     ScanNetworkError,
     SsrfBlockedError,
 )
-from fairwarn.models import NetworkFailure, PassiveSnapshot, PriceCard, Severity
+from fairwarn.models import NetworkFailure, PackRef, PassiveSnapshot, PriceCard, Severity
 from fairwarn.output import BatchOutput, ProtectedInput, read_bounded_regular_file
 from fairwarn.render.batch_index import render_batch_index
 from fairwarn.render.html_report import render_html
@@ -217,6 +219,8 @@ def run_batch(
     clock: BatchClock,
     pacer: CollectionPacer,
     cancelled: threading.Event,
+    packs: tuple[CheckPack, ...] = (),
+    pack_refs: Sequence[PackRef] = (),
 ) -> BatchSummary:
     """Schedule valid distinct targets in waves and publish the summary index."""
     started_at = clock.now()
@@ -261,11 +265,11 @@ def run_batch(
         if snapshot is None:  # unreachable under the BatchScanner contract
             return BatchResult(entry.line, display, "failed", None, False, "scan_failed", None)
         try:
-            run = evaluate_checks(snapshot)
+            run = evaluate_checks(snapshot, packs)
         except Exception:
             return BatchResult(entry.line, display, "failed", None, False, "scan_failed", None)
         try:
-            report = build_scan_report(snapshot, run, prices=prices)
+            report = build_scan_report(snapshot, run, prices=prices, packs=pack_refs)
             contents = render_html(report, brand=brand).encode("utf-8")
             name = report_basename(entry)
             output.write_report(name, contents)

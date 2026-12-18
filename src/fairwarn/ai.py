@@ -5,7 +5,7 @@ import re
 import socket
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from math import isfinite
@@ -34,7 +34,7 @@ from fairwarn.config import (
     MAX_AI_WARNING_CODES,
 )
 from fairwarn.errors import AiUnavailableError, FairwarnError
-from fairwarn.models import SEVERITY_RANK, CoverageReason, ScanReport, Severity
+from fairwarn.models import SEVERITY_RANK, CoverageReason, FindingSource, ScanReport, Severity
 
 _SYSTEM = (
     "Explain the supplied assessment limits and business impact in plain language. "
@@ -55,6 +55,7 @@ class AiFinding:
     id: str
     title: str
     severity: Severity
+    source: FindingSource = "builtin"
 
 
 @dataclass(frozen=True)
@@ -112,10 +113,17 @@ def normalize_business_type(value: str) -> str:
     return text
 
 
-def build_ai_summary(report: ScanReport, business_type: str | None, *, outreach: bool) -> AiSummary:
+def build_ai_summary(
+    report: ScanReport,
+    business_type: str | None,
+    *,
+    outreach: bool,
+    pack_titles: Mapping[str, str] | None = None,
+) -> AiSummary:
     catalog = load_catalog()
+    titles = pack_titles or {}
     findings = sorted(
-        (finding for finding in report.findings if finding.id in catalog),
+        (finding for finding in report.findings if finding.id in catalog or finding.id in titles),
         key=lambda finding: (-SEVERITY_RANK[finding.severity], finding.id),
     )
     warnings = {
@@ -126,7 +134,12 @@ def build_ai_summary(report: ScanReport, business_type: str | None, *, outreach:
     return AiSummary(
         requested_key(report).host,
         tuple(
-            AiFinding(finding.id, catalog[finding.id].title, finding.severity)
+            AiFinding(
+                finding.id,
+                catalog[finding.id].title if finding.id in catalog else titles[finding.id],
+                finding.severity,
+                "builtin" if finding.id in catalog else "pack",
+            )
             for finding in findings[:MAX_AI_FINDINGS]
         ),
         tuple(sorted(warnings)[:MAX_AI_WARNING_CODES]),
@@ -293,35 +306,66 @@ def _parse_response(body: bytes | bytearray, *, outreach: bool, key: str | None)
 
 
 def _request_body(summary: AiSummary, model: str, key: str | None) -> bytes:
-    data: dict[str, object] = {
-        "target_domain": summary.target_domain,
-        "findings": [
-            {"id": finding.id, "title": finding.title, "severity": finding.severity}
-            for finding in summary.findings
-        ],
-        "collection_warnings": summary.collection_warnings,
-        "outreach_requested": summary.outreach_requested,
-    }
-    business_type = summary.business_type
-    if business_type is not None:
-        business_type = normalize_business_type(business_type)
-        if key is None or key not in business_type:
-            data["business_type"] = business_type
-    body = json.dumps(
-        {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": _SYSTEM},
-                {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
-            ],
-            "max_tokens": MAX_AI_OUTPUT_TOKENS,
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
+    findings = list(summary.findings)
+
+    def serialize() -> bytes:
+        # A pack title that embeds the key drops the whole finding, so the
+        # provider never sees an ID without a title.
+        def keep(finding: AiFinding) -> bool:
+            return not (key is not None and finding.source == "pack" and key in finding.title)
+
+        data: dict[str, object] = {
+            "target_domain": summary.target_domain,
+            "findings": [_ai_finding_json(finding) for finding in findings if keep(finding)],
+            "collection_warnings": summary.collection_warnings,
+            "outreach_requested": summary.outreach_requested,
+        }
+        business_type = summary.business_type
+        if business_type is not None:
+            business_type = normalize_business_type(business_type)
+            if key is None or key not in business_type:
+                data["business_type"] = business_type
+        return json.dumps(
+            {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": _SYSTEM},
+                    {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+                ],
+                "max_tokens": MAX_AI_OUTPUT_TOKENS,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+
+    body = serialize()
+    while len(body) > MAX_AI_REQUEST_BYTES and any(
+        finding.source == "pack" and not (key is not None and key in finding.title)
+        for finding in findings
+    ):
+        # Drop the last pack finding in summary order (lowest severity, then
+        # highest ID). Built-ins are bounded and never removed; titles are
+        # never cut, so the provider only ever sees whole entries.
+        for index in range(len(findings) - 1, -1, -1):
+            finding = findings[index]
+            if finding.source == "pack" and not (key is not None and key in finding.title):
+                del findings[index]
+                break
+        body = serialize()
     if len(body) > MAX_AI_REQUEST_BYTES:
         raise AiUnavailableError()
     return body
+
+
+def _ai_finding_json(finding: AiFinding) -> dict[str, object]:
+    entry: dict[str, object] = {
+        "id": finding.id,
+        "title": finding.title,
+        "severity": finding.severity,
+    }
+    if finding.source == "pack":
+        entry["source"] = "pack"
+    return entry
 
 
 @contextmanager

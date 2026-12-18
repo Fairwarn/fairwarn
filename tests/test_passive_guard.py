@@ -197,3 +197,140 @@ def test_docker_smoke_only_uses_local_targets() -> None:
         "https://private.fairwarn.test"
     ]
     assert "tests/fixtures" in script
+
+
+# --- pack modules stay inside the passive boundary -------------------------
+
+
+PACK_MODULE_IMPORTS = {
+    "checks/packs.py": frozenset(
+        {
+            "json",
+            "dataclasses",
+            "typing",
+            "urllib.parse",
+            "fairwarn.checks",
+            "fairwarn.checks.headers",
+            "fairwarn.checks.page",
+            "fairwarn.config",
+            "fairwarn.models",
+        }
+    ),
+    "pack_loader.py": frozenset(
+        {
+            "hashlib",
+            "re",
+            "collections.abc",
+            "dataclasses",
+            "pathlib",
+            "typing",
+            "yaml",
+            "yaml.error",
+            "fairwarn.checks.packs",
+            "fairwarn.config",
+            "fairwarn.errors",
+            "fairwarn.models",
+            "fairwarn.output",
+        }
+    ),
+}
+
+
+def test_pack_modules_import_only_their_declared_modules() -> None:
+    import ast
+
+    for rel_path, allowed in PACK_MODULE_IMPORTS.items():
+        source = (SRC_DIR / rel_path).read_text(encoding="utf-8")
+        imported = set()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                imported.add(node.module)
+        stray = sorted(imported - allowed)
+        assert not stray, f"{rel_path} imports outside its allowlist: {stray}"
+
+
+def test_no_catalog_id_starts_with_custom() -> None:
+    from fairwarn.checks.registry import load_catalog
+
+    custom = [check_id for check_id in load_catalog() if check_id.startswith("custom-")]
+    assert not custom, f"catalog IDs collide with the pack namespace: {custom}"
+
+
+def test_request_log_identical_with_and_without_100_pack_checks(monkeypatch, tmp_path):
+    import dns.flags
+    import dns.resolver
+    from test_collector import fake_network
+    from test_packs import one_check, pack_yaml
+
+    from fairwarn import cli
+    from fairwarn.checks.registry import evaluate_checks
+    from fairwarn.collector import collect_snapshot
+    from fairwarn.models import TlsInfo
+
+    host = "www.example.com"
+    body = b"<html><body><p>Hello</p></body></html>"
+    homepage = (
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: "
+        + str(len(body)).encode()
+        + b"\r\n\r\n"
+        + body
+    )
+    probe = b"HTTP/1.1 301 Moved Permanently\r\nContent-Length: 0\r\n\r\n"
+    leaf = (
+        "        - subject: html_meta\n"
+        "          name: topic\n"
+        "          matcher: contains\n"
+        "          value: nothing\n"
+    )
+    when = "    when:\n      all:\n" + leaf * 8
+    checks = "".join(one_check(f"check-{number}", when) for number in range(25))
+    args = []
+    for namespace in ("site0", "site1", "site2", "site3"):
+        path = tmp_path / f"{namespace}.yaml"
+        path.write_text(pack_yaml(checks, namespace))
+        args.extend(["--pack", str(path)])
+
+    def collect(target):
+        return collect_snapshot(
+            target, tls_inspector=lambda *a, **kw: TlsInfo("TLSv1.3", None, host, (), True, None)
+        )
+
+    monkeypatch.setattr(cli, "collect_snapshot", collect)
+
+    def collect_and_evaluate(runs_with_packs):
+        queries_seen = []
+        network = fake_network(monkeypatch, [homepage, probe])
+
+        class Resolver:
+            def __init__(self):
+                self.edns = None
+
+            def use_edns(self, *, edns, ednsflags):
+                self.edns = (edns, ednsflags)
+
+            def resolve(self, name, kind, *, lifetime, search):
+                queries_seen.append((name, kind))
+                raise dns.resolver.NoAnswer
+
+        monkeypatch.setattr(dns.resolver, "Resolver", Resolver)
+
+        def evaluate(snap, packs):
+            assert sum(len(pack.checks) for pack in packs) == (100 if runs_with_packs else 0)
+            before_events = list(network)
+            before_queries = list(queries_seen)
+            run = evaluate_checks(snap, packs)
+            assert network == before_events, "evaluation issued network requests"
+            assert queries_seen == before_queries, "evaluation issued DNS queries"
+            return run
+
+        monkeypatch.setattr(cli, "evaluate_checks", evaluate)
+        output = tmp_path / f"scan-{runs_with_packs}.json"
+        scan = ["scan", host, "--format", "json", "--output", str(output)]
+        assert cli.main(scan + (args if runs_with_packs else [])) == 0
+        assert queries_seen and any(event[0] == "send" for event in network)
+        return network, queries_seen
+
+    baseline = collect_and_evaluate(runs_with_packs=False)
+    assert collect_and_evaluate(runs_with_packs=True) == baseline

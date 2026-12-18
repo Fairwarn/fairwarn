@@ -159,6 +159,7 @@ main > section + section { margin-top: 48px; }
   font-size: 0.8125rem;
   font-weight: 600;
 }
+.pill.custom { border: 1px solid var(--border); background: var(--surface); color: var(--ink); }
 .severity { color: var(--severity); background: color-mix(in srgb, var(--severity) 9%, var(--surface)); }
 .narrative {
   display: grid;
@@ -330,6 +331,7 @@ tfoot { display: table-row-group; }
             <span class="category field-label">{{ finding.category }}</span>
           </div>
           <div class="pills">
+            {% if pack_namespace(finding.id) %}<span class="pill custom">Custom check ({{ pack_namespace(finding.id) }})</span>{% endif %}
             <span class="pill severity {{ finding.severity }}">{{ finding.severity|capitalize }}</span>
             <span class="pill">{{ finding.confidence|capitalize }}</span>
           </div>
@@ -378,6 +380,7 @@ tfoot { display: table-row-group; }
             <th scope="row">{{ entry.title }}</th>
             <td><span class="pill severity {{ entry.severity }}">{{ entry.severity|capitalize }}</span></td>
             <td>
+              {% if pack_namespace(entry.id) %}<span class="pill custom">Custom check ({{ pack_namespace(entry.id) }})</span>{% endif %}
               <span class="pill state-{{ entry.state }}">{{ comparison_states[entry.state] }}</span>
               {% if entry.reason %}
               <span class="covered">{{ comparison_note(entry) }}</span>
@@ -439,7 +442,7 @@ tfoot { display: table-row-group; }
       <h3>Checks that could not be assessed</h3>
       <ul>
         {% for check_name, check_id, reason in incomplete_checks %}
-        <li>{{ check_name }} (<code>{{ check_id }}</code>){% if reason %}. {{ reason }}{% endif %}</li>
+        <li>{% if pack_namespace(check_id) %}<span class="pill custom">Custom check ({{ pack_namespace(check_id) }})</span> {% endif %}{{ check_name }} (<code>{{ check_id }}</code>){% if reason %}. {{ reason }}{% endif %}</li>
         {% endfor %}
       </ul>
     </div>
