@@ -75,8 +75,7 @@ def safe_citation_url(url: str) -> bool:
         return (
             parts.scheme == "https"
             and bool(parts.hostname)
-            and not parts.username
-            and not parts.password
+            and "@" not in parts.netloc
             and not any(ord(c) < 32 or ord(c) == 127 for c in url)
         )
     except ValueError:

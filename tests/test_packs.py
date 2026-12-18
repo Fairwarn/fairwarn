@@ -391,6 +391,10 @@ def test_citation_count_cap_one_over(tmp_path):
     (
         "http://ref.example/a",
         "https://user:secret@ref.example/a",
+        "https://@ref.example/",
+        "https://:@ref.example/",
+        "https://ref.example/\u202e",
+        "https://ref.example/\x81",
         "https://",
         "https://ref.example/a b",
         "https://ref.example/\tx",
@@ -398,6 +402,24 @@ def test_citation_count_cap_one_over(tmp_path):
 )
 def test_bad_citation_urls_fail(tmp_path, url):
     parse_fails(tmp_path, pack_yaml(citation_yaml([url])), match="https:// URL")
+
+
+def test_blank_citation_label_fails(tmp_path):
+    check = citation_yaml(["https://ref.example/"]).replace("Ref 0", '"   "')
+    parse_fails(tmp_path, pack_yaml(check), match="label")
+
+
+@pytest.mark.parametrize("subject", ["html_meta", "html_link_rel"])
+@pytest.mark.parametrize("name", ["gen\x01", "gen\x81", "gen\u202e"])
+def test_invalid_html_name(tmp_path, subject, name):
+    when = WHEN_PRESENT.replace("header", subject).replace("x-thing", json.dumps(name))
+    parse_fails(tmp_path, pack_yaml(one_check("ok", when)), match="whitespace-free")
+
+
+@pytest.mark.parametrize("name", ["\u212a", "x-frame-option\u017f"])
+def test_non_ascii_header_name_before_casefold(tmp_path, name):
+    when = WHEN_PRESENT.replace("x-thing", json.dumps(name))
+    parse_fails(tmp_path, pack_yaml(one_check("ok", when)), match="tchar")
 
 
 def test_anchors_are_rejected(tmp_path):
@@ -1318,6 +1340,20 @@ def test_one_parse_per_run_with_packs(monkeypatch):
     assert set(custom) == {"custom-acme-x", "custom-acme-y"}
 
 
+def test_citation_round_trip_and_diff(tmp_path):
+    url = "https://ref.example/café?q=@"
+    check = citation_yaml([url]).replace(WHEN_XFO, WHEN_SERVER)
+    pack = load_ok(tmp_path, pack_yaml(check))
+    snap = snapshot()
+    report = build_scan_report(snap, evaluate_checks(snap, (pack,)), packs=(pack.ref,))
+    path = tmp_path / "report.json"
+    path.write_text(render_json(report))
+    finding = next(f for f in load_report(path).findings if f.id == "custom-acme-ok")
+    assert finding.citations[0].url == url
+    out = tmp_path / "diff.json"
+    assert cli.main(["diff", str(path), str(path), "--format", "json", "--output", str(out)]) == 0
+
+
 def test_json_round_trip_carries_packs(tmp_path):
     pack = load_ok(tmp_path, pack_yaml(one_check("server-equal", WHEN_SERVER)))
     run = evaluate_checks(snapshot(), (pack,))
@@ -1337,6 +1373,12 @@ def test_builtin_only_json_omits_source_and_packs(tmp_path):
     rendered = render_json(report)
     assert '"source"' not in rendered
     assert '"packs"' not in rendered
+    # SHA-256 of this fixture rendered at b6a8da6.
+    golden = render_json(replace(report, fairwarn_version="0.3.1"))
+    assert (
+        hashlib.sha256(golden.encode()).hexdigest()
+        == "d578d82b5b5b2ebf14163f109d9c4f944300df7043a356d1f206c6e5ea7383ab"
+    )
     path = tmp_path / "builtin.json"
     path.write_text(rendered)
     restored = load_report(path)

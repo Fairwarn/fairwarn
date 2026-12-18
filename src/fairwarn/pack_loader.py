@@ -399,18 +399,12 @@ def _citation(entry: object, location: str, label: str) -> Citation:
     for key in sorted(_CITATION_KEYS):
         if key not in entry:
             _fail(label, location, f"missing key {key!r}")
-    citation_label = entry["label"]
-    if (
-        not isinstance(citation_label, str)
-        or any(ord(char) in _SCALAR_FORBIDDEN for char in citation_label)
-        or not 1 <= len(citation_label) <= MAX_PACK_LABEL_CHARS
-    ):
-        _fail(label, f"{location}.label", "must be a single-line string of 1 to 120 characters")
+    citation_label = _single_line(entry, "label", MAX_PACK_LABEL_CHARS, location, label)
     url = entry["url"]
     if (
         not isinstance(url, str)
         or len(url) > MAX_PACK_CITATION_URL_CHARS
-        or any(char.isspace() for char in url)
+        or any(char.isspace() or ord(char) in _SCALAR_FORBIDDEN for char in url)
         or not safe_citation_url(url)
     ):
         _fail(label, f"{location}.url", "must be an https:// URL of at most 512 characters")
@@ -480,15 +474,18 @@ def _leaf_name(node: dict[str, object], location: str, subject: str, label: str)
         raw = node["name"]
         if not isinstance(raw, str):
             _fail(label, f"{location}.name", "must be a string")
-        name = raw.casefold()
         if subject == "header":
-            if not 1 <= len(name) <= 64 or not _TCHAR.fullmatch(name):
+            if not 1 <= len(raw) <= 64 or not _TCHAR.fullmatch(raw):
                 _fail(label, f"{location}.name", "must be 1 to 64 RFC 9110 tchar bytes")
-        elif subject == "dns":
+            return raw.casefold()
+        name = raw.casefold()
+        if subject == "dns":
             if name not in get_args(DnsField):
                 _fail(label, f"{location}.name", "must be one of " + ", ".join(get_args(DnsField)))
         else:
-            if not 1 <= len(name) <= 64 or any(char.isspace() for char in name):
+            if not 1 <= len(name) <= 64 or any(
+                char.isspace() or ord(char) in _SCALAR_FORBIDDEN for char in raw
+            ):
                 _fail(label, f"{location}.name", "must be 1 to 64 whitespace-free characters")
         return name
     if "name" in node:

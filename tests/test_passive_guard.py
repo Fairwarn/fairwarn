@@ -258,15 +258,16 @@ def test_no_catalog_id_starts_with_custom() -> None:
     assert not custom, f"catalog IDs collide with the pack namespace: {custom}"
 
 
-def test_request_log_identical_with_and_without_100_pack_checks(monkeypatch):
+def test_request_log_identical_with_and_without_100_pack_checks(monkeypatch, tmp_path):
     import dns.flags
     import dns.resolver
     from test_collector import fake_network
+    from test_packs import one_check, pack_yaml
 
-    from fairwarn.checks.packs import CheckPack, PackCheck, PackGroup, PackLeaf
+    from fairwarn import cli
     from fairwarn.checks.registry import evaluate_checks
     from fairwarn.collector import collect_snapshot
-    from fairwarn.models import CheckMeta, PackRef, TlsInfo
+    from fairwarn.models import TlsInfo
 
     host = "www.example.com"
     body = b"<html><body><p>Hello</p></body></html>"
@@ -277,31 +278,29 @@ def test_request_log_identical_with_and_without_100_pack_checks(monkeypatch):
         + body
     )
     probe = b"HTTP/1.1 301 Moved Permanently\r\nContent-Length: 0\r\n\r\n"
-    leaf = PackLeaf("html_meta", "topic", "contains", "nothing")
-    when = PackGroup("all", tuple(leaf for _ in range(8)))
+    leaf = (
+        "        - subject: html_meta\n"
+        "          name: topic\n"
+        "          matcher: contains\n"
+        "          value: nothing\n"
+    )
+    when = "    when:\n      all:\n" + leaf * 8
+    checks = "".join(one_check(f"check-{number}", when) for number in range(25))
+    args = []
+    for namespace in ("site0", "site1", "site2", "site3"):
+        path = tmp_path / f"{namespace}.yaml"
+        path.write_text(pack_yaml(checks, namespace))
+        args.extend(["--pack", str(path)])
 
-    def pack_for(namespace):
-        from dataclasses import replace
-
-        meta = CheckMeta(
-            "unused", "Pack check", "Pack title", "Agency", "low", "w", "w", "w", (), "acme-x"
+    def collect(target):
+        return collect_snapshot(
+            target, tls_inspector=lambda *a, **kw: TlsInfo("TLSv1.3", None, host, (), True, None)
         )
-        return CheckPack(
-            PackRef(namespace, "1.0.0", "0" * 64),
-            tuple(
-                PackCheck(
-                    replace(meta, id=f"custom-{namespace}-check-{number}"), "confirmed", 1, when
-                )
-                for number in range(25)
-            ),
-        )
 
-    packs = tuple(pack_for(namespace) for namespace in ("site0", "site1", "site2", "site3"))
-    assert sum(len(pack.checks) for pack in packs) == 100
-
-    queries_seen = []
+    monkeypatch.setattr(cli, "collect_snapshot", collect)
 
     def collect_and_evaluate(runs_with_packs):
+        queries_seen = []
         network = fake_network(monkeypatch, [homepage, probe])
 
         class Resolver:
@@ -316,18 +315,22 @@ def test_request_log_identical_with_and_without_100_pack_checks(monkeypatch):
                 raise dns.resolver.NoAnswer
 
         monkeypatch.setattr(dns.resolver, "Resolver", Resolver)
-        snap = collect_snapshot(
-            host, tls_inspector=lambda *a, **kw: TlsInfo("TLSv1.3", None, host, (), True, None)
-        )
-        queries_seen.clear()
-        before_events = list(network)
-        before_queries = list(queries_seen)
-        if runs_with_packs:
-            evaluate_checks(snap, packs)
-        else:
-            evaluate_checks(snap)
-        assert network == before_events, "evaluation issued network requests"
-        assert queries_seen == before_queries, "evaluation issued DNS queries"
 
-    collect_and_evaluate(runs_with_packs=False)
-    collect_and_evaluate(runs_with_packs=True)
+        def evaluate(snap, packs):
+            assert sum(len(pack.checks) for pack in packs) == (100 if runs_with_packs else 0)
+            before_events = list(network)
+            before_queries = list(queries_seen)
+            run = evaluate_checks(snap, packs)
+            assert network == before_events, "evaluation issued network requests"
+            assert queries_seen == before_queries, "evaluation issued DNS queries"
+            return run
+
+        monkeypatch.setattr(cli, "evaluate_checks", evaluate)
+        output = tmp_path / f"scan-{runs_with_packs}.json"
+        scan = ["scan", host, "--format", "json", "--output", str(output)]
+        assert cli.main(scan + (args if runs_with_packs else [])) == 0
+        assert queries_seen and any(event[0] == "send" for event in network)
+        return network, queries_seen
+
+    baseline = collect_and_evaluate(runs_with_packs=False)
+    assert collect_and_evaluate(runs_with_packs=True) == baseline
