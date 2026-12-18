@@ -1968,3 +1968,24 @@ def test_pack_eval_perf():
     evaluate_checks(snap, packs)
     elapsed = time.perf_counter() - start
     assert elapsed < 5
+
+
+def test_incomplete_pack_name_in_scan_and_id_only_in_diff(tmp_path, monkeypatch):
+    from test_checks import BROKEN_HTTPS
+
+    monkeypatch.setattr(
+        cli, "collect_snapshot", lambda url: snapshot(https=BROKEN_HTTPS, http_probe=None)
+    )
+    scan = ["scan", HOST, "--pack", str(write_server_pack(tmp_path))]
+    saved = tmp_path / "scan.json"
+    html = tmp_path / "scan.html"
+    assert cli.main([*scan, "--output", str(html)]) == 0
+    key = "custom-acme-server-equal"
+    assert f"Pack check (<code>{key}</code>)" in html.read_text()
+    assert cli.main([*scan, "--format", "json", "--output", str(saved)]) == 0
+    diff = tmp_path / "diff.html"
+    assert (
+        cli.main(["diff", str(saved), str(saved), "--format", "html", "--output", str(diff)]) == 0
+    )
+    row = next(line for line in diff.read_text().splitlines() if "<li>" in line and key in line)
+    assert row.count(key) == 1

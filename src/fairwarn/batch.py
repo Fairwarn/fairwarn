@@ -270,7 +270,7 @@ def run_batch(
             return BatchResult(entry.line, display, "failed", None, False, "scan_failed", None)
         try:
             report = build_scan_report(snapshot, run, prices=prices, packs=pack_refs)
-            contents = render_html(report, brand=brand).encode("utf-8")
+            contents = render_html(report, brand=brand, packs=packs).encode("utf-8")
             name = report_basename(entry)
             output.write_report(name, contents)
         except Exception:

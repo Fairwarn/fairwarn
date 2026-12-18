@@ -177,12 +177,25 @@ class PassiveSnapshot:
     collection_warnings: tuple[str, ...]
 
     @property
+    def https_fetch_inconclusive(self) -> bool:
+        """A successful TLS probe rules out inferring an outage from a failed read."""
+        return (
+            self.https.error is not None
+            and self.https.status_code is None
+            and self.https.failure_code not in ("connect_timeout", "connect_failure")
+            and self.tls is not None
+            and self.tls.protocol is not None
+            and "certificate verify failed" not in self.https.error.casefold()
+        )
+
+    @property
     def homepage_response(self) -> HttpResult | None:
         if self.https.is_assessable:
             return self.https
         probe = self.http_probe
         if (
             self.https.status_code is None
+            and not self.https_fetch_inconclusive
             and probe is not None
             and probe.error is None
             and probe.status_code is not None

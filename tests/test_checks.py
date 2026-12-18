@@ -180,6 +180,7 @@ HTTP_SERVING = {
 }
 HTTP_FALLBACK = probe(**HTTP_SERVING)
 BROKEN_HTTPS = https(
+    failure_code="connect_failure",
     error="Connection refused",
     final_url=None,
     status_code=None,
@@ -1794,3 +1795,30 @@ def test_truncated_stylesheet_is_unclassifiable():
     parsed = page.parse_homepage(response)
     assert page._sri_evidence(parsed, response.final_url) == ([], True)
     assert page_run(markup, truncated=True).check_coverage["missing-sri"].reason == "truncated_body"
+
+
+def test_https_read_timeout_after_handshake_leaves_homepage_unassessed():
+    from fairwarn.report import build_scan_report
+
+    timeout = replace(BROKEN_HTTPS, error="The read operation timed out", failure_code=None)
+    snap = snapshot(https=timeout, http_probe=HTTP_FALLBACK, tls=good_tls())
+    run = evaluate_checks(snap)
+    assert "https-unavailable" not in by_id(run)
+    assert "http-no-https-redirect" in by_id(run)
+    assert build_scan_report(snap, run).final_url is None
+    for key in (
+        "https-unavailable",
+        *headers.HSTS_CHECK_IDS,
+        "missing-sri",
+        "mixed-content-static",
+        "insecure-form-action",
+    ):
+        entry = run.check_coverage[key]
+        assert (entry.status, entry.reason) == ("error", "http_error")
+
+
+def test_unclassified_https_failure_without_handshake_keeps_http_fallback():
+    failed = replace(BROKEN_HTTPS, failure_code=None)
+    snap = snapshot(https=failed, http_probe=HTTP_FALLBACK, tls=None)
+    assert snap.homepage_response is HTTP_FALLBACK
+    assert "https-unavailable" in by_id(evaluate_checks(snap))

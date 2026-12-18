@@ -216,7 +216,8 @@ def _run_scan(args: argparse.Namespace) -> int:
             _warn(str(exc))
     context = ai_text.business_context if ai_text is not None else None
     write_report(
-        destination, _render(args, report, ai_context=context, brand=brand, pdf=pdf_renderer)
+        destination,
+        _render(args, report, ai_context=context, brand=brand, pdf=pdf_renderer, packs=packs),
     )
     if outreach is not None and ai_text is not None and ai_text.outreach is not None:
         try:
@@ -396,14 +397,17 @@ def _render(
     *,
     ai_context: str | None = None,
     brand: BrandProfile | None = None,
+    packs: Sequence[CheckPack] = (),
     pdf: PdfRenderer | None = None,
 ) -> str | bytes:
     if pdf is not None:
         logo = embedded_logo(brand)
-        html = render_html(report, ai_context=ai_context, brand=brand, print_layout=True)
+        html = render_html(
+            report, packs=packs, ai_context=ai_context, brand=brand, print_layout=True
+        )
         return pdf(html, logo=logo)
     if args.format == "html":
-        return render_html(report, ai_context=ai_context, brand=brand)
+        return render_html(report, packs=packs, ai_context=ai_context, brand=brand)
     return render_json(report)
 
 

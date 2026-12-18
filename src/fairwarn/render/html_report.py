@@ -1,9 +1,11 @@
+from collections.abc import Sequence
 from dataclasses import replace
 from importlib.resources import files
 
 from jinja2 import Environment
 
 from fairwarn.branding import BrandProfile
+from fairwarn.checks.packs import CheckPack
 from fairwarn.checks.registry import load_catalog
 from fairwarn.comparison import REASON_EXPLANATIONS, STATE_LABELS, comparison_note
 from fairwarn.models import (
@@ -24,6 +26,7 @@ def render_html(
     *,
     ai_context: str | None = None,
     brand: BrandProfile | None = None,
+    packs: Sequence[CheckPack] = (),
     print_layout: bool = False,
 ) -> str:
     template = (
@@ -51,6 +54,7 @@ def render_html(
         if entry.status != "assessed"
     ]
     catalog = load_catalog() if incomplete else {}
+    catalog = catalog | {check.meta.id: check.meta for pack in packs for check in pack.checks}
     incomplete_checks = [
         (
             catalog[check_id].check_name if check_id in catalog else check_id,

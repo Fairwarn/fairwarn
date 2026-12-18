@@ -290,3 +290,31 @@ def test_real_pdf_cli(command, real_backend, resource_guards, monkeypatch, tmp_p
     assert 'rel="attachment"' not in html
     if command == "diff":
         assert "Remaining" in html and "Could not verify" in html
+
+
+def test_incomplete_pack_name_in_pdf(real_backend, tmp_path, monkeypatch):
+    from pypdf import PdfReader
+    from test_checks import BROKEN_HTTPS, HOST, snapshot
+    from test_packs import write_server_pack
+
+    monkeypatch.setattr(
+        cli, "collect_snapshot", lambda url: snapshot(https=BROKEN_HTTPS, http_probe=None)
+    )
+    out = tmp_path / "scan.pdf"
+    assert (
+        cli.main(
+            [
+                "scan",
+                HOST,
+                "--pack",
+                str(write_server_pack(tmp_path)),
+                "--format",
+                "pdf",
+                "--output",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    text = "".join(page.extract_text() for page in PdfReader(out).pages)
+    assert "Packcheck(custom-acme-server-equal)" in "".join(text.split())

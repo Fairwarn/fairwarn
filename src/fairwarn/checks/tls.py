@@ -93,7 +93,7 @@ def _https_transport_failed(snapshot: PassiveSnapshot) -> bool:
     https = snapshot.https
     # A transport failure leaves the chain without a status; a redirect limit or a body
     # read error keeps the status of the last response.
-    if https.error is None or https.status_code is not None:
+    if https.error is None or https.status_code is not None or snapshot.https_fetch_inconclusive:
         return False
     if "certificate verify failed" in https.error.casefold():
         return False
