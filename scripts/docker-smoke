@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+image=$1
+target=$2
+[[ $target == core || $target == pdf ]]
+tmp=$(mktemp -d)
+cleanup() {
+    if [[ -n ${container:-} ]]; then docker rm -f "$container" || true; fi
+    if [[ -n ${network:-} ]]; then docker network rm "$network" || true; fi
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+run=(docker run --rm)
+version=$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')
+[[ $("${run[@]}" "$image" --version) == "fairwarn $version" ]]
+[[ $("${run[@]}" --entrypoint id "$image" -u) == 10001 ]]
+if "${run[@]}" --entrypoint sh "$image" -c 'command -v pip || command -v pip3'; then exit 1; fi
+if "${run[@]}" --entrypoint python "$image" -c 'import pip' 2>"$tmp/error"; then exit 1; fi
+grep -q "ModuleNotFoundError: No module named 'pip'" "$tmp/error"
+"${run[@]}" --entrypoint sh "$image" -c 'ls /opt/fairwarn/bin/pip* /usr/local/bin/pip* 2>/dev/null || :' >"$tmp/list"
+test ! -s "$tmp/list"
+
+mkdir "$tmp/work"
+fixtures=$(dirname "$0")/../tests/fixtures
+cp "$fixtures"/v0.1.1-{before,after}.json "$tmp/work/"
+safe=(--read-only --tmpfs /tmp:noexec,nosuid,size=64m --cap-drop=ALL --security-opt=no-new-privileges:true
+      -u "$(id -u):$(id -g)" -v "$tmp/work:/work:rw")
+render() {
+    local file="$tmp/work/out.$1" prefix=$2
+    "${run[@]}" "${safe[@]}" --network none "$image" diff v0.1.1-{before,after}.json --format "$1" --output "out.$1"
+    [[ $(stat -c %u "$file") == "$(id -u)" && $(head -c "${#prefix}" "$file") == "$prefix" ]]
+    rm "$file"
+    [[ $(find "$tmp/work" -mindepth 1 | wc -l) == 2 ]]
+    for input in "$tmp/work"/*; do cmp "$input" "$fixtures/${input##*/}"; done
+}
+render html '<!doctype html>'
+if [[ $target == pdf ]]; then render pdf '%PDF-'; fi
+
+network=$(docker network create fw-smoke)
+container=$(docker run -d --name fw-alias --network fw-smoke --network-alias private.fairwarn.test --entrypoint sleep "$image" 120)
+safe+=(--network fw-smoke)
+"${run[@]}" "${safe[@]}" --entrypoint cat "$image" /etc/resolv.conf | grep -E '^nameserver +127\.0\.0\.11$'
+status=0
+"${run[@]}" "${safe[@]}" "$image" scan https://private.fairwarn.test --format json >"$tmp/out" 2>"$tmp/error" || status=$?
+[[ $status == 2 && ! -s $tmp/out && $(head -1 "$tmp/error") == fairwarn:* ]]

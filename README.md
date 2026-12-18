@@ -71,6 +71,39 @@ fairwarn batch clients.txt --out-dir reports/ --brand studio.yaml --prices price
   <img alt="Fairwarn passive pipeline: 1 domain or list to DNS/TLS/homepage GET to 27 cited checks to HTML, PDF, and JSON client reports" src="docs/assets/how-it-works-dark.svg" width="100%">
 </picture>
 
+## Docker
+
+Use a versioned tag for Linux on amd64 or arm64. The core image runs HTML
+and JSON reports. Choose the `-pdf` tag for PDF output. There's no `latest`
+tag. To save a report under your own user ID, create the output directory
+before mounting it.
+
+```sh
+mkdir -p out
+docker run --rm --read-only --tmpfs /tmp:noexec,nosuid,size=64m \
+  --cap-drop=ALL --security-opt=no-new-privileges:true \
+  -u "$(id -u):$(id -g)" -v "$PWD/out:/work:rw" \
+  ghcr.io/fairwarn/fairwarn:0.4.0-pdf scan https://example.com --format pdf --output report.pdf
+```
+
+For a batch, put one URL per line in `in/clients.txt`. Mount the input
+directory read-only and create a separate directory for the reports.
+
+```sh
+mkdir -p out/reports
+docker run --rm --read-only --tmpfs /tmp:noexec,nosuid,size=64m \
+  --cap-drop=ALL --security-opt=no-new-privileges:true \
+  -u "$(id -u):$(id -g)" -v "$PWD/in:/in:ro" -v "$PWD/out:/work:rw" \
+  ghcr.io/fairwarn/fairwarn:0.4.0 batch /in/clients.txt --out-dir /work/reports
+```
+
+Verify the image's build provenance with GitHub CLI. Replace `X.Y.Z` with
+the exact tag you use, including the suffix for PDF.
+
+```sh
+gh attestation verify oci://ghcr.io/fairwarn/fairwarn:X.Y.Z --owner Fairwarn
+```
+
 ## Passive-only guarantee
 
 Fairwarn only reads what a site already exposes in normal public responses and DNS records. Private, loopback, link-local, and reserved IPs are blocked at connection time with pinned DNS resolution.
