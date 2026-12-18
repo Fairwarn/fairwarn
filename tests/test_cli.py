@@ -72,7 +72,7 @@ def test_scan_outputs_json_and_threshold(monkeypatch, capsys):
     )
     finding = Finding("a", "A", "x", "high", "confirmed", "a", "b", "c", "d", (), "p")
     monkeypatch.setattr(cli, "collect_snapshot", lambda url: snapshot)
-    monkeypatch.setattr(cli, "evaluate_checks", lambda snapshot: CheckRun((finding,), {}))
+    monkeypatch.setattr(cli, "evaluate_checks", lambda snapshot, packs=(): CheckRun((finding,), {}))
     assert main(["scan", "example.com", "--format", "json", "--fail-on", "high"]) == 1
     assert json.loads(capsys.readouterr().out)["findings"][0]["id"] == "a"
     assert main(["scan", "example.com", "--format", "json"]) == 0
@@ -110,7 +110,7 @@ def test_output_error(monkeypatch, capsys):
         collection_warnings=(),
     )
     monkeypatch.setattr(cli, "collect_snapshot", lambda url: snapshot)
-    monkeypatch.setattr(cli, "evaluate_checks", lambda snapshot: CheckRun((), {}))
+    monkeypatch.setattr(cli, "evaluate_checks", lambda snapshot, packs=(): CheckRun((), {}))
     assert main(["scan", "x", "--output", "/nonexistent/path/report"]) == 2
     captured = capsys.readouterr()
     assert not captured.out and captured.err

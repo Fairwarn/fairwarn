@@ -13,7 +13,13 @@ from fairwarn.checks import (
     make_finding,
 )
 from fairwarn.checks.cms import HTML_WHITESPACE, CmsTable, load_cms_table, match_cms
-from fairwarn.config import MAX_BODY_BYTES, MAX_EVIDENCE_CHARS, MAX_PAGE_EVIDENCE_ITEMS
+from fairwarn.config import (
+    MAX_BODY_BYTES,
+    MAX_EVIDENCE_CHARS,
+    MAX_PACK_TAG_CHARS,
+    MAX_PACK_TAGS,
+    MAX_PAGE_EVIDENCE_ITEMS,
+)
 from fairwarn.models import (
     CheckAssessment,
     CheckMeta,
@@ -77,6 +83,19 @@ class PageEvidence:
     base_href: str | None
     cms_generators: tuple[str, ...]
     truncated: bool
+    meta_tags: tuple[tuple[str, str], ...] = ()
+    link_tags: tuple[tuple[tuple[str, ...], str], ...] = ()
+    script_srcs: tuple[str, ...] = ()
+    pack_tags_truncated: bool = False
+
+
+@dataclass(frozen=True)
+class PageObservation:
+    """The parse prologue shared by built-in page checks and pack checks."""
+
+    response: HttpResult | None
+    parsed: PageEvidence | None
+    body_issue: CheckAssessment | None
 
 
 class _PageParser(HTMLParser):
@@ -89,6 +108,25 @@ class _PageParser(HTMLParser):
         self.base_href: str | None = None
         self.cms_generators: list[str] = []
         self.inert: list[str] = []
+        self.meta_tags: list[tuple[str, str]] = []
+        self.link_tags: list[tuple[tuple[str, ...], str]] = []
+        self.script_srcs: list[str] = []
+        self.pack_tag_chars = 0
+        self.pack_tags_truncated = False
+
+    def _pack_budget_ok(self, cost: int) -> bool:
+        # Pack views stop at the entry or character budget; the built-in views
+        # are unchanged and keep their own caps.
+        if self.pack_tags_truncated:
+            return False
+        if len(self.meta_tags) + len(self.link_tags) + len(self.script_srcs) >= MAX_PACK_TAGS:
+            self.pack_tags_truncated = True
+            return False
+        if self.pack_tag_chars + cost > MAX_PACK_TAG_CHARS:
+            self.pack_tags_truncated = True
+            return False
+        self.pack_tag_chars += cost
+        return True
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = {name.casefold(): value or "" for name, value in attrs}
@@ -134,6 +172,21 @@ class _PageParser(HTMLParser):
             if "content" in first:
                 self.cms_generators.append(first["content"])
 
+        if tag == "meta" and "name" in first and "content" in first:
+            name = first["name"].strip(HTML_WHITESPACE).casefold()
+            content = first["content"]
+            if self._pack_budget_ok(len(name) + len(content)):
+                self.meta_tags.append((name, content))
+        elif tag == "link" and "href" in first:
+            rel_tokens = tuple(_ASCII_WHITESPACE.split(first.get("rel", "").casefold()))
+            href = first["href"]
+            if self._pack_budget_ok(len(href) + sum(len(token) for token in rel_tokens)):
+                self.link_tags.append((rel_tokens, href))
+        elif tag == "script" and "src" in first:
+            src = first["src"]
+            if self._pack_budget_ok(len(src)):
+                self.script_srcs.append(src)
+
     def handle_endtag(self, tag: str) -> None:
         if self.inert and tag == self.inert[-1]:
             self.inert.pop()
@@ -154,6 +207,10 @@ def parse_homepage(response: HttpResult) -> PageEvidence | None:
         parser.base_href,
         tuple(parser.cms_generators),
         response.body_truncated or len(response.body_text) > MAX_BODY_BYTES,
+        tuple(parser.meta_tags),
+        tuple(parser.link_tags),
+        tuple(parser.script_srcs),
+        parser.pack_tags_truncated,
     )
 
 
@@ -307,16 +364,11 @@ def _form_evidence(parsed: PageEvidence) -> tuple[list[str], bool]:
     return evidence, unclassifiable
 
 
-def evaluate_page(
-    snapshot: PassiveSnapshot, catalog: Mapping[str, CheckMeta], table: CmsTable
-) -> tuple[list[Finding], dict[str, CheckAssessment]]:
+def observe_page(snapshot: PassiveSnapshot) -> PageObservation:
+    """Parse the homepage once and classify the body for every page-derived check."""
     response = snapshot.homepage_response
     if response is None:
-        issue = CheckAssessment(1, "error", homepage_issue(snapshot))
-        return [], dict.fromkeys(PAGE_CHECK_IDS, issue)
-
-    final_url = response.final_url or ""
-    https_page = urlsplit(final_url).scheme == "https"
+        return PageObservation(None, None, None)
     parsed = parse_homepage(response) if response.body_text else None
     body_issue = None
     if not response.body_text:
@@ -325,6 +377,26 @@ def evaluate_page(
         body_issue = CheckAssessment(1, "error", "parse_error")
     elif parsed.truncated:
         body_issue = CheckAssessment(1, "skipped", "truncated_body")
+    return PageObservation(response, parsed, body_issue)
+
+
+def evaluate_page(
+    snapshot: PassiveSnapshot,
+    catalog: Mapping[str, CheckMeta],
+    table: CmsTable,
+    observation: PageObservation | None = None,
+) -> tuple[list[Finding], dict[str, CheckAssessment]]:
+    if observation is None:
+        observation = observe_page(snapshot)
+    response = observation.response
+    if response is None:
+        issue = CheckAssessment(1, "error", homepage_issue(snapshot))
+        return [], dict.fromkeys(PAGE_CHECK_IDS, issue)
+
+    final_url = response.final_url or ""
+    https_page = urlsplit(final_url).scheme == "https"
+    parsed = observation.parsed
+    body_issue = observation.body_issue
 
     assessed = CheckAssessment(1, "assessed")
     non_https = CheckAssessment(1, "skipped", "non_https")

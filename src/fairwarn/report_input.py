@@ -11,17 +11,21 @@ from typing import cast, get_args
 
 from fairwarn.collector.net_guard import normalize_target_url
 from fairwarn.comparison import landing_key
-from fairwarn.config import MAX_REPORT_BYTES, MAX_REPORT_DEPTH
+from fairwarn.config import MAX_PACK_FILES, MAX_PACK_REVISION, MAX_REPORT_BYTES, MAX_REPORT_DEPTH
 from fairwarn.errors import ReportInputError, ScanInputError, SsrfBlockedError
 from fairwarn.models import (
     ASSESSMENT_STATUSES,
     COVERAGE_REASONS,
+    PACK_ID_PATTERN,
+    PACK_NAMESPACE_PATTERN,
+    PACK_VERSION_PATTERN,
     AssessmentStatus,
     CheckAssessment,
     Citation,
     Confidence,
     CoverageReason,
     Finding,
+    PackRef,
     QuoteItem,
     QuoteSummary,
     ScanReport,
@@ -181,15 +185,26 @@ def _decimal(value: object, field: str, label: str) -> Decimal:
     return number
 
 
-def _finding(raw: object, label: str) -> Finding:
+_SHA256 = re.compile(r"[0-9a-f]{64}", re.ASCII)
+
+
+def _finding(raw: object, label: str, pack_namespaces: frozenset[str]) -> Finding:
     if not isinstance(raw, dict):
         raise ReportInputError(f"{label} must be a JSON object")
     finding_id = _scalar(_field(raw, "id", label), "id", label)
     if not _ID_PATTERN.fullmatch(finding_id):
         raise ReportInputError(f"{label}: invalid finding id")
+    custom = finding_id.startswith("custom-")
+    match = PACK_ID_PATTERN.fullmatch(finding_id) if custom else None
+    if custom and (match is None or match.group(1) not in pack_namespaces):
+        raise ReportInputError(f"{label}: unknown pack namespace for finding id {finding_id}")
+    if not custom and "source" in raw:
+        raise ReportInputError(f"{label}: only pack findings carry a source key")
     severity = _field(raw, "severity", label)
     if not isinstance(severity, str) or severity not in get_args(Severity):
         raise ReportInputError(f"{label}: invalid severity")
+    if custom and raw.get("source") != "pack":
+        raise ReportInputError(f'{label}: a custom- finding requires source "pack"')
     confidence = _field(raw, "confidence", label)
     if not isinstance(confidence, str) or confidence not in _CONFIDENCES:
         raise ReportInputError(f"{label}: invalid confidence")
@@ -219,6 +234,7 @@ def _finding(raw: object, label: str) -> Finding:
         _prose(_field(raw, "evidence", label), "evidence", label),
         tuple(citations),
         _scalar(_field(raw, "fix_package", label), "fix_package", label),
+        "pack" if custom else "builtin",
     )
 
 
@@ -270,7 +286,9 @@ def _quote(raw: object, label: str) -> QuoteSummary:
     )
 
 
-def _coverage(raw: object, label: str) -> dict[str, CheckAssessment]:
+def _coverage(
+    raw: object, label: str, pack_namespaces: frozenset[str]
+) -> dict[str, CheckAssessment]:
     if not isinstance(raw, dict):
         raise ReportInputError(f"{label}: check_coverage must be an object")
     coverage: dict[str, CheckAssessment] = {}
@@ -281,8 +299,17 @@ def _coverage(raw: object, label: str) -> dict[str, CheckAssessment]:
         if not isinstance(entry, dict):
             raise ReportInputError(f"{entry_label} must be a JSON object")
         revision = _field(entry, "revision", entry_label)
+        max_revision = MAX_PACK_REVISION if check_id.startswith("custom-") else None
         if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
             raise ReportInputError(f"{entry_label}: revision must be a positive integer")
+        if max_revision is not None and revision > max_revision:
+            raise ReportInputError(f"{entry_label}: revision must be at most {max_revision}")
+        if check_id.startswith("custom-"):
+            match = PACK_ID_PATTERN.fullmatch(check_id)
+            if match is None or match.group(1) not in pack_namespaces:
+                raise ReportInputError(
+                    f"{label}: unknown pack namespace for check_coverage key {check_id}"
+                )
         status = _field(entry, "status", entry_label)
         if not isinstance(status, str) or status not in ASSESSMENT_STATUSES:
             raise ReportInputError(f"{entry_label}: invalid status")
@@ -297,6 +324,37 @@ def _coverage(raw: object, label: str) -> dict[str, CheckAssessment]:
             revision, cast(AssessmentStatus, status), cast(CoverageReason | None, reason)
         )
     return {check_id: coverage[check_id] for check_id in sorted(coverage)}
+
+
+def _packs(raw: object, label: str) -> tuple[PackRef, ...]:
+    if not isinstance(raw, list) or not raw:
+        raise ReportInputError(
+            f"{label}: packs must be a non-empty array; omit the key when no packs ran"
+        )
+    if len(raw) > MAX_PACK_FILES:
+        raise ReportInputError(f"{label}: packs must hold at most {MAX_PACK_FILES} entries")
+    refs: list[PackRef] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(raw):
+        entry_label = f"{label}: packs[{index}]"
+        if not isinstance(entry, dict):
+            raise ReportInputError(f"{entry_label} must be a JSON object")
+        if set(entry) != {"namespace", "version", "sha256"}:
+            raise ReportInputError(f"{entry_label}: packs entries need namespace, version, sha256")
+        namespace = _scalar(entry["namespace"], "namespace", entry_label)
+        version = _scalar(entry["version"], "version", entry_label)
+        sha256 = _scalar(entry["sha256"], "sha256", entry_label)
+        if not PACK_NAMESPACE_PATTERN.fullmatch(namespace) or namespace == "fairwarn":
+            raise ReportInputError(f"{entry_label}: invalid namespace")
+        if not PACK_VERSION_PATTERN.fullmatch(version):
+            raise ReportInputError(f"{entry_label}: invalid version")
+        if not _SHA256.fullmatch(sha256):
+            raise ReportInputError(f"{entry_label}: sha256 must be 64 lowercase hex characters")
+        if namespace in seen:
+            raise ReportInputError(f"{label}: duplicate pack namespace {namespace}")
+        seen.add(namespace)
+        refs.append(PackRef(namespace, version, sha256))
+    return tuple(refs)
 
 
 def _validate(data: dict[str, object], label: str) -> ScanReport:
@@ -317,18 +375,25 @@ def _validate(data: dict[str, object], label: str) -> ScanReport:
             raise ReportInputError(f"{label}: invalid final_url") from None
 
     schema_two = "schema_version" in data
+    packs: tuple[PackRef, ...] | None = None
+    pack_namespaces: frozenset[str] = frozenset()
     if schema_two:
         schema = data["schema_version"]
         if isinstance(schema, bool) or not isinstance(schema, int):
             raise ReportInputError(f"{label}: schema_version must be an integer")
         if schema != 2:
             raise ReportInputError(f"{label}: unsupported schema_version")
-        coverage = _coverage(_field(data, "check_coverage", label), label)
+        if "packs" in data:
+            packs = _packs(data["packs"], label)
+            pack_namespaces = frozenset(ref.namespace for ref in packs)
+        coverage = _coverage(_field(data, "check_coverage", label), label, pack_namespaces)
     else:
         if not re.fullmatch(r"0\.1(?:\.\d+)?", version):
             raise ReportInputError(
                 f"{label}: unsupported fairwarn_version for a report without schema_version"
             )
+        if "packs" in data:
+            raise ReportInputError(f"{label}: packs requires schema_version 2")
         if "check_coverage" in data:
             raise ReportInputError(
                 f"{label}: a report without schema_version cannot declare coverage"
@@ -341,7 +406,7 @@ def _validate(data: dict[str, object], label: str) -> ScanReport:
     findings = []
     seen_ids = set()
     for index, raw in enumerate(findings_raw):
-        finding = _finding(raw, f"{label}: findings[{index}]")
+        finding = _finding(raw, f"{label}: findings[{index}]", pack_namespaces)
         if finding.id in seen_ids:
             raise ReportInputError(f"{label}: duplicate finding id {finding.id}")
         seen_ids.add(finding.id)
@@ -367,4 +432,5 @@ def _validate(data: dict[str, object], label: str) -> ScanReport:
         None if quote_raw is None else _quote(quote_raw, f"{label}: quote"),
         2 if schema_two else None,
         coverage,
+        packs=packs,
     )

@@ -4,7 +4,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,14 +20,21 @@ from fairwarn.ai import (
 )
 from fairwarn.batch import load_batch_list, run_batch, scan_target
 from fairwarn.branding import BrandInputs, BrandProfile, load_brand_inputs
+from fairwarn.checks.packs import CheckPack
 from fairwarn.checks.registry import ACTIVE_REVISIONS, evaluate_checks, load_catalog
 from fairwarn.collector import collect_snapshot
 from fairwarn.collector.pacing import BatchClock, BatchPacer
-from fairwarn.comparison import compare_reports, requested_key, requested_target_key
+from fairwarn.comparison import (
+    compare_reports,
+    requested_key,
+    requested_target_key,
+    with_pack_revisions,
+)
 from fairwarn.errors import AiUnavailableError, FairwarnError, ReportInputError
-from fairwarn.models import PriceCard, ScanReport
+from fairwarn.models import PackRef, PriceCard, ScanReport
 from fairwarn.output import BatchOutput, ProtectedInput, write_report
 from fairwarn.outreach import write_outreach
+from fairwarn.pack_loader import load_packs
 from fairwarn.pricing import build_quote, load_price_card, load_tracked_price_card
 from fairwarn.render.html_report import render_html
 from fairwarn.render.json_report import render_json
@@ -65,6 +72,12 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--ai-model", help="Override FAIRWARN_AI_MODEL.")
     scan.add_argument("--business-type", help="Optional business type to send with --ai.")
     scan.add_argument(
+        "--pack",
+        type=Path,
+        action="append",
+        help="Load a declarative YAML check pack; repeat up to 4 times. See docs/packs.md.",
+    )
+    scan.add_argument(
         "--outreach-output", type=Path, help="Write a new plain-text draft with --ai."
     )
     scan.add_argument(
@@ -96,6 +109,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     batch.add_argument("--brand", type=Path, help="Agency YAML applied to every HTML report.")
     batch.add_argument("--prices", type=Path)
+    batch.add_argument(
+        "--pack",
+        type=Path,
+        action="append",
+        help="Load a declarative YAML check pack for every target; repeat up to 4 times.",
+    )
     batch.add_argument("--fail-on", choices=("low", "medium", "high"))
     return parser
 
@@ -131,9 +150,12 @@ def _run_diff(args: argparse.Namespace) -> int:
         and requested_key(before) == requested_key(after)
     ):
         _warn("both diff inputs represent the same scan")
+    _warn_pack_mismatches(before.packs, after.packs)
     card = _load_prices(args.prices) if args.prices else None
     branded = load_brand_inputs(args.brand) if args.brand else None
-    comparison = compare_reports(before, after, ACTIVE_REVISIONS)
+    comparison = compare_reports(
+        before, after, with_pack_revisions(ACTIVE_REVISIONS, (before, after))
+    )
     quote = build_quote(after.findings, card) if card else after.quote
     current = replace(after, quote=quote, comparison=comparison)
     destination = _destination(args)
@@ -150,27 +172,45 @@ def _run_scan(args: argparse.Namespace) -> int:
     if args.format == "json" and args.brand is not None:
         raise FairwarnError("--brand requires --format html or pdf")
     business_type = _validate_ai_flags(args)
+    loaded = load_packs(args.pack or ())
+    packs = tuple(item.pack for item in loaded)
+    pack_inputs = tuple(item.protected for item in loaded)
     branded = load_brand_inputs(args.brand) if args.brand else None
     brand = branded.profile if branded else None
     baseline = load_report(args.baseline) if args.baseline else None
-    card = _load_prices(args.prices) if args.prices else None
+    card = _load_prices(args.prices, pack_packages(packs)) if args.prices else None
     if baseline is not None and requested_key(baseline) != requested_target_key(args.url):
         raise ReportInputError("comparison targets differ (requested URL)")
     destination = _destination(args)
-    _refuse_output_collision(destination, _input_paths(args, branded), branded)
+    _refuse_output_collision(
+        destination, _input_paths(args, branded), branded, protected=pack_inputs
+    )
     snapshot = collect_snapshot(args.url)
-    run = evaluate_checks(snapshot)
-    report = build_scan_report(snapshot, run, prices=card)
+    run = evaluate_checks(snapshot, packs)
+    report = build_scan_report(
+        snapshot, run, prices=card, packs=tuple(item.pack.ref for item in loaded)
+    )
     findings = report.findings
     if baseline is not None:
-        comparison = compare_reports(baseline, report, ACTIVE_REVISIONS)
+        _warn_pack_mismatches(baseline.packs, report.packs)
+        active = {**ACTIVE_REVISIONS, **pack_revisions(packs)}
+        comparison = compare_reports(baseline, report, active)
         report = replace(report, comparison=comparison)
-    outreach = _outreach_destination(args, destination, branded) if args.outreach_output else None
+    outreach = (
+        _outreach_destination(args, destination, branded, pack_inputs)
+        if args.outreach_output
+        else None
+    )
     ai_text = None
     if args.ai and (args.format != "json" or outreach is not None):
         try:
             settings = load_ai_settings(args.ai_base_url, args.ai_model)
-            summary = build_ai_summary(report, business_type, outreach=outreach is not None)
+            summary = build_ai_summary(
+                report,
+                business_type,
+                outreach=outreach is not None,
+                pack_titles=pack_titles(packs),
+            )
             ai_text = request_ai(settings, summary)
         except AiUnavailableError as exc:
             _warn(str(exc))
@@ -188,7 +228,9 @@ def _run_scan(args: argparse.Namespace) -> int:
 
 def _run_batch(args: argparse.Namespace) -> int:
     entries, list_input = load_batch_list(args.list)
-    protected = [list_input]
+    loaded = load_packs(args.pack or ())
+    packs = tuple(item.pack for item in loaded)
+    protected = [list_input, *(item.protected for item in loaded)]
     branded = load_brand_inputs(args.brand) if args.brand else None
     if branded is not None:
         protected.extend(
@@ -199,7 +241,7 @@ def _run_batch(args: argparse.Namespace) -> int:
     if args.prices is not None:
         card, prices_path, prices_identity = load_tracked_price_card(args.prices)
         protected.append(ProtectedInput(prices_path, prices_identity))
-        _warn_unknown_packages(card)
+        _warn_unknown_packages(card, pack_packages(packs))
     clock = BatchClock(monotonic, lambda: datetime.now(UTC), time.sleep)
     cancelled = threading.Event()
     previous_handler = None
@@ -223,6 +265,8 @@ def _run_batch(args: argparse.Namespace) -> int:
                 clock=clock,
                 pacer=BatchPacer(clock, cancelled),
                 cancelled=cancelled,
+                packs=packs,
+                pack_refs=tuple(item.pack.ref for item in loaded),
             )
     except KeyboardInterrupt:
         print("fairwarn: interrupted; the index was not finalized", file=sys.stderr)
@@ -255,13 +299,19 @@ def _validate_ai_flags(args: argparse.Namespace) -> str | None:
 
 
 def _outreach_destination(
-    args: argparse.Namespace, destination: str, branded: BrandInputs | None
+    args: argparse.Namespace,
+    destination: str,
+    branded: BrandInputs | None,
+    protected: Sequence[ProtectedInput] = (),
 ) -> Path | None:
     outreach: Path = args.outreach_output
     report_path = None if destination == "-" else Path(destination)
     try:
         _refuse_output_collision(
-            str(outreach), (*_input_paths(args, branded), report_path), branded
+            str(outreach),
+            (*_input_paths(args, branded), report_path),
+            branded,
+            protected=protected,
         )
         outreach.lstat()
     except FileNotFoundError:
@@ -272,20 +322,48 @@ def _outreach_destination(
     return None
 
 
-def _load_prices(path: Path) -> PriceCard:
+def _load_prices(path: Path, extra_packages: frozenset[str] = frozenset()) -> PriceCard:
     card = load_price_card(path)
-    _warn_unknown_packages(card)
+    _warn_unknown_packages(card, extra_packages)
     return card
 
 
-def _warn_unknown_packages(card: PriceCard) -> None:
-    valid = {check.fix_package for check in load_catalog().values()}
+def _warn_unknown_packages(card: PriceCard, extra_packages: Iterable[str] = ()) -> None:
+    valid = {check.fix_package for check in load_catalog().values()} | set(extra_packages)
     unknown = card.packages.keys() - valid
     if unknown:
         keys = ", ".join(repr(key) for key in sorted(unknown))
         _warn(
             f"unrecognized price package IDs: {keys}. Valid package IDs: {', '.join(sorted(valid))}"
         )
+
+
+def pack_packages(packs: Sequence[CheckPack]) -> frozenset[str]:
+    """The fix_package values the loaded packs introduce."""
+    return frozenset(check.meta.fix_package for pack in packs for check in pack.checks)
+
+
+def pack_revisions(packs: Sequence[CheckPack]) -> dict[str, int]:
+    """Full custom- ID to revision for the loaded packs."""
+    return {check.meta.id: check.revision for pack in packs for check in pack.checks}
+
+
+def pack_titles(packs: Sequence[CheckPack]) -> dict[str, str]:
+    """Full custom- ID to title from the loaded packs, never from report text."""
+    return {check.meta.id: check.meta.title for pack in packs for check in pack.checks}
+
+
+def _warn_pack_mismatches(
+    before: Sequence[PackRef] | None, after: Sequence[PackRef] | None
+) -> None:
+    before_refs = {ref.namespace: ref for ref in before or ()}
+    after_refs = {ref.namespace: ref for ref in after or ()}
+    for namespace in sorted(before_refs.keys() | after_refs.keys()):
+        old, new = before_refs.get(namespace), after_refs.get(namespace)
+        if old is None or new is None or old.sha256 != new.sha256:
+            _warn(
+                f"pack {namespace} differs between the reports; results compare by check revision"
+            )
 
 
 def _warn(message: str) -> None:
@@ -330,7 +408,11 @@ def _render(
 
 
 def _refuse_output_collision(
-    destination: str, inputs: Sequence[Path | None], branded: BrandInputs | None = None
+    destination: str,
+    inputs: Sequence[Path | None],
+    branded: BrandInputs | None = None,
+    *,
+    protected: Sequence[ProtectedInput] = (),
 ) -> None:
     """Refuse a report destination that would clobber a local input file."""
     if destination == "-":
@@ -352,14 +434,17 @@ def _refuse_output_collision(
             continue
         if target_stat is not None and os.path.samestat(source_stat, target_stat):
             raise FairwarnError(f"output {destination} would overwrite input {source}")
-    if target_stat is None or branded is None:
-        return
-    # The retained identities are the files actually read; a swapped name or a
-    # stale hard link cannot hide a collision from them.
-    target_identity = (target_stat.st_dev, target_stat.st_ino)
-    for source, identity in zip(branded.paths, branded.identities, strict=True):
-        if target_identity == identity:
-            raise FairwarnError(f"output {destination} would overwrite input {source}")
+    if target_stat is not None:
+        # The retained identities are the files actually read; a swapped name
+        # or a stale hard link cannot hide a collision from them.
+        target_identity = (target_stat.st_dev, target_stat.st_ino)
+        if branded is not None:
+            for source, identity in zip(branded.paths, branded.identities, strict=True):
+                if target_identity == identity:
+                    raise FairwarnError(f"output {destination} would overwrite input {source}")
+        for item in protected:
+            if os.path.realpath(item.path) == target_real or target_identity == item.identity:
+                raise FairwarnError(f"output {destination} would overwrite input {item.path}")
 
 
 if __name__ == "__main__":

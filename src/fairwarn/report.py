@@ -7,6 +7,7 @@ from fairwarn.models import (
     SEVERITY_RANK,
     CheckRun,
     Finding,
+    PackRef,
     PassiveSnapshot,
     PriceCard,
     ScanReport,
@@ -23,7 +24,11 @@ NOT_CHECKED = (
 
 
 def build_scan_report(
-    snapshot: PassiveSnapshot, run: CheckRun, *, prices: PriceCard | None = None
+    snapshot: PassiveSnapshot,
+    run: CheckRun,
+    *,
+    prices: PriceCard | None = None,
+    packs: Sequence[PackRef] = (),
 ) -> ScanReport:
     findings = run.findings
     return ScanReport(
@@ -39,6 +44,7 @@ def build_scan_report(
         build_quote(findings, prices) if prices else None,
         schema_version=2,
         check_coverage=run.check_coverage,
+        packs=tuple(packs) or None,
     )
 
 

@@ -12,6 +12,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Contribution guidelines, issue forms and a pull request checklist.
 
+- Custom passive check packs: `fairwarn scan` and `fairwarn batch` accept up to four `--pack` YAML files of declarative house rules. Pack checks read only already-collected data with a closed matcher vocabulary, emit `custom-` findings and coverage rows at their own revision, appear as "Custom check (namespace)" in HTML, PDF and JSON, round-trip through `fairwarn diff` by revision, and can be priced like built-in fix packages. A strict loader rejects malformed or oversized packs with exit 2 before any network activity. See `docs/packs.md` and `examples/packs/agency-baseline.yaml`.
+
 ### Changed
 
 - GitHub Actions now use pinned commit SHAs and per-job permissions. CI checks each pull request commit for an author sign-off.

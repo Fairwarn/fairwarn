@@ -1,0 +1,62 @@
+fairwarn_pack: 1
+namespace: acme
+version: "1.2.0"
+checks:
+  - id: require-xfo-deny
+    revision: 1
+    check_name: X-Frame-Options value
+    title: X-Frame-Options is not DENY
+    category: Headers
+    severity: low
+    confidence: confirmed
+    whats_wrong: The homepage sends X-Frame-Options with a value other than DENY.
+    what_could_happen: The agency baseline expects pages to refuse all framing.
+    fix_effort: Set X-Frame-Options to DENY on the web server. Under an hour.
+    fix_package: acme-headers
+    citations:
+      - label: MDN X-Frame-Options
+        url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Frame-Options
+    when:
+      all:
+        - subject: header
+          name: x-frame-options
+          matcher: present
+        - subject: header
+          name: x-frame-options
+          matcher: not_equals
+          value: DENY
+          ignore_case: true
+  - id: require-site-verification
+    revision: 1
+    check_name: Google site verification record
+    title: No google-site-verification TXT record
+    category: DNS
+    severity: low
+    confidence: confirmed
+    whats_wrong: The domain publishes no google-site-verification TXT record.
+    what_could_happen: The agency baseline requires every client domain to stay verified
+      in Google Search Console.
+    fix_effort: Publish the Search Console token as a TXT record on the apex domain.
+      Under an hour.
+    fix_package: acme-dns
+    when:
+      subject: dns
+      name: txt
+      matcher: not_contains
+      value: google-site-verification=
+  - id: generator-meta-present
+    revision: 1
+    check_name: Generator meta tag
+    title: Homepage declares a generator meta tag
+    category: Page
+    severity: low
+    confidence: confirmed
+    whats_wrong: The homepage declares its software with a meta generator tag.
+    what_could_happen: The agency baseline expects client pages not to advertise their
+      CMS or site builder.
+    fix_effort: Remove the meta generator tag from the homepage template. Under an hour.
+    fix_package: acme-page
+    when:
+      subject: html_meta
+      name: generator
+      matcher: present

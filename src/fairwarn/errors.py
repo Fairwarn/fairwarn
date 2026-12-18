@@ -27,6 +27,10 @@ class PriceCardError(FairwarnError):
     pass
 
 
+class PackError(FairwarnError):
+    pass
+
+
 class ReportInputError(FairwarnError):
     pass
 

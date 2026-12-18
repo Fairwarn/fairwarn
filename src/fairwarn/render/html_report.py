@@ -1,27 +1,22 @@
 from dataclasses import replace
 from importlib.resources import files
-from urllib.parse import urlsplit
 
 from jinja2 import Environment
 
 from fairwarn.branding import BrandProfile
 from fairwarn.checks.registry import load_catalog
 from fairwarn.comparison import REASON_EXPLANATIONS, STATE_LABELS, comparison_note
-from fairwarn.models import SEVERITY_RANK, ScanReport, sanitize_evidence
+from fairwarn.models import (
+    SEVERITY_RANK,
+    ScanReport,
+    pack_namespace,
+    safe_citation_url,
+    sanitize_evidence,
+)
 
 
 def _safe_citation(url: str) -> bool:
-    try:
-        parts = urlsplit(url)
-        return (
-            parts.scheme == "https"
-            and bool(parts.hostname)
-            and not parts.username
-            and not parts.password
-            and not any(ord(c) < 32 or ord(c) == 127 for c in url)
-        )
-    except ValueError:
-        return False
+    return safe_citation_url(url)
 
 
 def render_html(
@@ -120,4 +115,5 @@ def render_html(
         covered_titles=covered_titles,
         comparison_states=STATE_LABELS,
         comparison_note=comparison_note,
+        pack_namespace=pack_namespace,
     )
