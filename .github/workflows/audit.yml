@@ -24,6 +24,6 @@ jobs:
       - name: Create audit virtualenv
         run: python -m venv .audit-venv
       - name: Install package and pip-audit
-        run: .audit-venv/bin/python -m pip install '.[dev,pdf]' 'pip-audit==2.10.0'
+        run: .audit-venv/bin/python -m pip install -e '.[dev,pdf]' 'pip-audit==2.10.0'
       - name: Audit installed dependencies
-        run: .audit-venv/bin/python -m pip_audit --strict --vulnerability-service pypi
+        run: .audit-venv/bin/python -m pip_audit --strict --skip-editable --vulnerability-service pypi
