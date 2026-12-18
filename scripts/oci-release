@@ -94,6 +94,7 @@ build() {
         select_target "$target"
         image=fairwarn:test-$target
         skopeo copy --override-arch amd64 --override-os linux "oci:$layout:$ref" "docker-daemon:$image"
+        docker image inspect "$image" --format "{{.Id}}"
         [[ $(docker image inspect "$image" --format '{{.Id}}') == "$(jq -er '."linux/amd64".config' "$map")" ]]
         "$scripts/docker-smoke" "$image" "$target"
     done
