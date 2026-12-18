@@ -101,8 +101,18 @@ build() {
     for target in core pdf; do
         select_target "$target"
         for arch in amd64 arm64; do
-            trivy image --input "$layout" --platform "linux/$arch" --scanners vuln --format json \
+            # Trivy can select the host image when the layout contains a nested index.
+            index=$(jq -er .index "$map")
+            child=$(jq -er --arg arch "linux/$arch" '.[$arch].manifest' "$map")
+            scan=$(mktemp -d "$out/scan.XXXXXXXX")
+            cp -al "$layout/blobs" "$layout/oci-layout" "$scan/"
+            jq -e --arg child "$child" '
+              .manifests |= map(select(.digest == $child)) |
+              select(.manifests | length == 1)
+            ' "$layout/blobs/sha256/${index#sha256:}" >"$scan/index.json"
+            trivy image --input "$scan" --platform "linux/$arch" --scanners vuln --format json \
                 --output "$out/trivy-$target-$arch.json"
+            rm -rf "$scan"
             gate
         done
     done

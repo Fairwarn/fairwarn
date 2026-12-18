@@ -160,7 +160,7 @@ def test_oci_destinations_and_scans() -> None:
     assert "docker://" not in build and "buildx" not in push
     assert re.search(
         r'for target in core pdf; do\s+select_target "\$target"\s+'
-        r"for arch in amd64 arm64; do\s+trivy image .*"
+        r"for arch in amd64 arm64; do\s+.*?trivy image .*"
         r'--platform "linux/\$arch".*?\s+gate\s+done\s+done',
         build,
         re.S,
