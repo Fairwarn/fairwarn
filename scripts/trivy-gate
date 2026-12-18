@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+digest_map, platform, report = sys.argv[1:]
+expected = json.loads(Path(digest_map).read_text())[platform]["config"]
+scan = json.loads(Path(report).read_text())
+if not expected or scan["Metadata"]["ImageID"] != expected:
+    sys.exit(f"{report}: wrong ImageID for {platform}")
+
+blocked = False
+for result in scan["Results"]:
+    for issue in result.get("Vulnerabilities", []):
+        if issue["Severity"] in {"HIGH", "CRITICAL"} and issue.get("FixedVersion"):
+            print(report, issue.get("VulnerabilityID"), issue["FixedVersion"], file=sys.stderr)
+            blocked = True
+sys.exit(int(blocked))

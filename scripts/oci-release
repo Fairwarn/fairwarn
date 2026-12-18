@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+set -euo pipefail
+scripts=$(cd "$(dirname "$0")" && pwd)
+OCI_REGISTRY=${OCI_REGISTRY:-ghcr.io/fairwarn/fairwarn}
+inspect_flags=()
+copy_flags=()
+if [[ $OCI_REGISTRY == localhost:5000/* ]]; then
+    inspect_flags=(--tls-verify=false)
+    copy_flags=(--dest-tls-verify=false)
+fi
+
+select_target() {
+    target=$1
+    tag=$VERSION
+    if [[ $target == pdf ]]; then tag=$VERSION-pdf; fi
+    ref=fairwarn:$tag
+    layout=$out/$target
+    map=$out/$target.digests.json
+}
+
+layout_map() {
+    python3 - "$layout" "$ref" <<'PY'
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+root, ref = sys.argv[1:]
+def require(condition):
+    if not condition:
+        sys.exit(f"Invalid OCI layout for {ref}")
+
+def blob(digest):
+    require(re.fullmatch(r"sha256:[a-f0-9]{64}", digest))
+    data = (Path(root) / "blobs/sha256" / digest[7:]).read_bytes()
+    require("sha256:" + hashlib.sha256(data).hexdigest() == digest)
+    return json.loads(data)
+
+entry, = json.loads((Path(root) / "index.json").read_bytes())["manifests"]
+require(entry["mediaType"] == "application/vnd.oci.image.index.v1+json")
+require(entry["annotations"]["org.opencontainers.image.ref.name"] == ref)
+result = {"ref": ref, "index": entry["digest"]}
+attested = set()
+images = set()
+for child in blob(entry["digest"])["manifests"]:
+    require(child["mediaType"] == "application/vnd.oci.image.manifest.v1+json")
+    platform = child["platform"]
+    name = platform["os"] + "/" + platform["architecture"]
+    manifest = blob(child["digest"])
+    if name == "unknown/unknown":
+        annotations = child["annotations"]
+        require(annotations["vnd.docker.reference.type"] == "attestation-manifest")
+        attested.add(annotations["vnd.docker.reference.digest"])
+    else:
+        require(name in ("linux/amd64", "linux/arm64") and name not in result)
+        config = manifest["config"]["digest"]
+        blob(config)
+        images.add(child["digest"])
+        result[name] = {"manifest": child["digest"], "config": config}
+require(len(images) == 2 and attested == images)
+print(json.dumps(result, indent=2))
+PY
+}
+
+gate() {
+    "$scripts/trivy-gate" "$map" "linux/$arch" "$out/trivy-$target-$arch.json"
+}
+
+build() {
+    mkdir -p "$out"
+    for target in core pdf; do
+        select_target "$target"
+        docker buildx build --target "$target" --platform linux/amd64,linux/arm64 \
+            --provenance=mode=max --sbom=true --build-arg VERSION --build-arg REVISION \
+            --output "type=oci,dest=$layout,tar=false,name=$ref" .
+    done
+    for target in core pdf; do
+        select_target "$target"
+        layout_map >"$map"
+    done
+    for target in core pdf; do
+        select_target "$target"
+        image=fairwarn:test-$target
+        skopeo copy --override-arch amd64 --override-os linux "oci:$layout:$ref" "docker-daemon:$image"
+        [[ $(docker image inspect "$image" --format '{{.Id}}') == "$(jq -er '."linux/amd64".config' "$map")" ]]
+        "$scripts/docker-smoke" "$image" "$target"
+    done
+    for target in core pdf; do
+        select_target "$target"
+        for arch in amd64 arm64; do
+            trivy image --input "$layout" --platform "linux/$arch" --scanners vuln --format json \
+                --output "$out/trivy-$target-$arch.json"
+            gate
+        done
+    done
+}
+
+verify_saved() {
+    for target in core pdf; do
+        select_target "$target"
+        layout_map | jq -es --slurpfile saved "$map" '. == $saved and length == 1' >/dev/null
+        for arch in amd64 arm64; do gate; done
+    done
+}
+
+inspect() {
+    skopeo inspect --raw "${inspect_flags[@]}" "$1"
+}
+
+check_index() {
+    local sum
+    sum=$(sha256sum <"$tmp/index")
+    [[ sha256:${sum%% *} == "$(jq -er .index "$map")" ]] || {
+        echo "Digest mismatch for $tag" >&2
+        exit 1
+    }
+}
+
+verify_remote() {
+    for target in core pdf; do
+        select_target "$target"
+        inspect "docker://$OCI_REGISTRY:$tag" >"$tmp/index"
+        check_index
+        for arch in amd64 arm64; do
+            digest=$(jq -er --arg platform "linux/$arch" '.[$platform].manifest' "$map")
+            inspect "docker://$OCI_REGISTRY@$digest" >/dev/null
+        done
+    done
+}
+
+push() {
+    verify_saved
+    declare -A state
+    for target in core pdf; do
+        select_target "$target"
+        if inspect "docker://$OCI_REGISTRY:$tag" >"$tmp/index" 2>"$tmp/error"; then
+            check_index
+            state[$target]=present
+        elif grep -qi 'manifest unknown' "$tmp/error"; then
+            state[$target]=absent
+        else
+            cat "$tmp/error" >&2
+            exit 1
+        fi
+    done
+    for target in core pdf; do
+        select_target "$target"
+        echo "$target: ${state[$target]}"
+        if [[ ${state[$target]} == present ]]; then continue; fi
+        skopeo copy --all --preserve-digests "${copy_flags[@]}" "oci:$layout:$ref" "docker://$OCI_REGISTRY:$tag"
+        if [[ $OCI_REGISTRY == localhost:5000/* && $target == core && ${OCI_RELEASE_FAIL_AFTER:-} == core ]]; then
+            exit 42
+        fi
+    done
+    verify_remote
+}
+
+case $1 in
+    build)
+        export VERSION="${2:?}" REVISION="${3:?}"
+        out=${4:?}
+        build
+        ;;
+    push|verify-remote)
+        out=${2:?}
+        ref=$(jq -er .ref "$out/core.digests.json")
+        VERSION=${ref#fairwarn:}
+        [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        for target in core pdf; do
+            select_target "$target"
+            [[ $(jq -er .ref "$map") == "$ref" ]]
+        done
+        if [[ -n ${RECOVERY_RUN_ID:-} ]]; then
+            jq -e --arg version "$VERSION" --arg release "${RELEASE_RUN_ID:?}" \
+                --arg sha "${TAG_SHA:?}" --arg recovery "$RECOVERY_RUN_ID" \
+                '. == {version:$version,release_run_id:$release,tag_sha:$sha,recovery_run_id:$recovery}' \
+                "$out/recovery.json"
+            if [[ $1 == verify-remote ]]; then verify_saved; fi
+        fi
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        if [[ $1 == push ]]; then push; else verify_remote; fi
+        ;;
+    *) exit 2 ;;
+esac

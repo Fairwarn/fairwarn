@@ -8,6 +8,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Versioned core and PDF container images for Linux on amd64 and arm64.
+
 - Contribution guidelines, issue forms and a pull request checklist.
 
 ### Changed
