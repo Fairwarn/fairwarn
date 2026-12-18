@@ -74,3 +74,12 @@ logo the CSP stays `img-src 'none'`; with one it widens to `img-src data:`.
 Agency fields and logo bytes never reach JSON output or AI requests. The report
 destination is checked against every local input, including the resolved logo,
 before any write.
+
+## Container
+
+The images default to UID and GID 10001. Run with a read-only root filesystem,
+a temporary /tmp and a writable output mount at /work. A host UID override
+sets ownership of reports, so use a non-root account. The network guard
+checks resolved addresses inside the container. Docker's embedded resolver
+at 127.0.0.11 can return private addresses for network aliases. Fairwarn
+rejects those targets before connecting, just as it does on the host.

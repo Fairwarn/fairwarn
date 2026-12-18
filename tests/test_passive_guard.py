@@ -189,3 +189,11 @@ def test_wave_one_stays_within_passive_dns_and_homepage_requests(monkeypatch):
         b"GET / HTTP/1.1",
         b"GET / HTTP/1.1",
     ]
+
+
+def test_docker_smoke_only_uses_local_targets() -> None:
+    script = (SRC_DIR.parents[1] / "scripts/docker-smoke").read_text()
+    assert [word for word in script.split() if "https://" in word] == [
+        "https://private.fairwarn.test"
+    ]
+    assert "tests/fixtures" in script
