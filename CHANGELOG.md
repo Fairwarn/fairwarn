@@ -20,6 +20,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- If the HTTPS request times out after a successful TLS handshake, homepage checks now report the read error even if the HTTP probe gets a 403.
 - An HTTPS read timeout after a successful TLS handshake now leaves homepage checks incomplete instead of reporting HTTPS as unavailable and falling back to HTTP.
 - HTML and PDF reports show the pack's check name for incomplete checks. Saved-report diffs show the check ID once.
 

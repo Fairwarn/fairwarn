@@ -1231,6 +1231,31 @@ def test_coverage_wraps_unexpected_evaluator_failures(monkeypatch):
         evaluate_checks(snapshot())
 
 
+@pytest.mark.parametrize("status", [403, 200])
+def test_http_probe_cannot_explain_an_https_read_timeout(status):
+    timeout = replace(BROKEN_HTTPS, error="The read operation timed out", failure_code=None)
+    fallback = replace(HTTP_FALLBACK, status_code=status)
+    snap = snapshot(https=timeout, http_probe=fallback, tls=good_tls())
+    assert snap.homepage_response is None
+    coverage = evaluate_checks(snap).check_coverage
+    for key in (*headers.HSTS_CHECK_IDS, "missing-sri"):
+        assert (coverage[key].status, coverage[key].reason) == ("error", "http_error")
+
+
+@pytest.mark.parametrize(
+    ("response", "fallback", "tls"),
+    [
+        (https(status_code=403), HTTP_FALLBACK, good_tls()),
+        (BROKEN_HTTPS, replace(HTTP_FALLBACK, status_code=403), None),
+    ],
+)
+def test_homepage_403_reports_a_block(response, fallback, tls):
+    snap = snapshot(https=response, http_probe=fallback, tls=tls)
+    coverage = evaluate_checks(snap).check_coverage
+    for key in (*headers.HSTS_CHECK_IDS, "missing-sri"):
+        assert (coverage[key].status, coverage[key].reason) == ("error", "homepage_blocked")
+
+
 def test_blocked_fallback_outranks_generic_https_failure():
     blocked = replace(HTTP_FALLBACK, status_code=403, headers=(), set_cookies=(), body_text="")
     run = evaluate_checks(snapshot(https=BROKEN_HTTPS, http_probe=blocked, tls=None))
