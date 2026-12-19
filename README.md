@@ -18,6 +18,7 @@
 </p>
 
 <p>
+  <a href="https://fairwarn.org">Docs</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="#passive-only-guarantee">Passive Guarantee</a> ·
   <a href="#what-it-checks">27 Checks</a> ·
