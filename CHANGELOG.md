@@ -4,11 +4,13 @@ All notable changes to Fairwarn are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-19
 
 ### Added
 
-- Versioned core and PDF container images for Linux on amd64 and arm64.
+- A [public roadmap](ROADMAP.md) for upcoming work.
+
+- Versioned core and PDF container images on GHCR for Linux on amd64 and arm64.
 
 - Contribution guidelines, issue forms and a pull request checklist.
 
@@ -17,7 +19,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - When comparing an older report with a new scan, `fairwarn diff` marks a `missing-caa` or `outdated-cms` finding that disappeared as "Could not verify" instead of "Fixed". If both reports have the finding, it stays "Remaining". Both cases give `revision_mismatch` as the reason.
-- GitHub Actions now use pinned commit SHAs and per-job permissions. CI checks each pull request commit for an author sign-off.
+- GitHub Actions now use pinned commit SHAs and per-job permissions. CI checks each pull request commit for a DCO sign-off.
+- The core and PDF images now run Python 3.15.
 
 ### Fixed
 
@@ -97,7 +100,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   exposure, and SPF and DMARC records. HTML and JSON reports with an optional
   price card. Passive only, fully offline quality gate in `./scripts/check`.
 
-[Unreleased]: https://github.com/Fairwarn/fairwarn/compare/v0.3.0...HEAD
+[0.4.0]: https://github.com/Fairwarn/fairwarn/compare/v0.3.1...v0.4.0
 [0.3.0]: https://github.com/Fairwarn/fairwarn/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Fairwarn/fairwarn/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Fairwarn/fairwarn/compare/v0.1.1...v0.2.0

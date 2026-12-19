@@ -6,7 +6,9 @@ Only the latest 0.x minor release line receives security fixes.
 
 ## Reporting a vulnerability
 
-[Report a vulnerability privately](https://github.com/Fairwarn/fairwarn/security/advisories/new) through GitHub Private Vulnerability Reporting. I acknowledge reports in the advisory thread within 7 days. This is the only channel where you can expect a reply.
+[Report a vulnerability privately](https://github.com/Fairwarn/fairwarn/security/advisories/new) through GitHub Private Vulnerability Reporting. I acknowledge reports in the advisory thread within 7 days.
+
+If you can't use GitHub, email [security@fairwarn.org](mailto:security@fairwarn.org) for first contact. I still coordinate fixes in a private GitHub advisory.
 
 Examples include passive boundary violations, cross-site scripting in reports, server-side request forgery through redirects and pack loader escapes.
 
