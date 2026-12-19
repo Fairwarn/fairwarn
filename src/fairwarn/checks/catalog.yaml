@@ -418,7 +418,7 @@ weak-dmarc:
 
 missing-caa:
   check_name: CAA records
-  title: No CAA answer for the queried host
+  title: No CAA records from the host through the registrable domain
   category: DNS
   severity: low
   whats_wrong: >-
