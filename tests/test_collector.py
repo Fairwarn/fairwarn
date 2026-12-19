@@ -201,6 +201,8 @@ def test_dns_queries_and_error_keys(monkeypatch, apex):
     )
     records = dns_client.query_dns(HOST, apex)
     expected = [(HOST, kind) for kind in ("A", "AAAA", "MX", "TXT", "CAA")]
+    if apex == APEX:
+        expected.append((APEX, "CAA"))
     errors = [("txt", "timeout")]
     if apex:
         if apex != HOST:

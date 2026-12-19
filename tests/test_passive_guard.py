@@ -176,6 +176,7 @@ def test_wave_one_stays_within_passive_dns_and_homepage_requests(monkeypatch):
     }
     assert queries == [
         *((host, kind, None) for kind in ("A", "AAAA", "MX", "TXT", "CAA")),
+        ("example.com", "CAA", None),
         ("example.com", "TXT", None),
         ("_dmarc.example.com", "TXT", None),
         ("example.com.", "DNSKEY", (0, dns.flags.DO)),

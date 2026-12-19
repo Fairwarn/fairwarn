@@ -1078,7 +1078,7 @@ def test_unparseable_hsts_skips_the_weak_hsts_absence_claim():
     assert run.check_coverage["weak-hsts"] == CheckAssessment(1, "skipped", "unparseable_hsts")
 
 
-_EXPECTED_REVISED_CHECKS = {"mixed-content-static": 2}
+_EXPECTED_REVISED_CHECKS = {"mixed-content-static": 2, "outdated-cms": 2, "missing-caa": 2}
 
 
 def test_http_fallback_homepage_keeps_header_checks_but_not_hsts():
@@ -1380,7 +1380,9 @@ def test_new_homepage_checks_skip_mismatched_landing():
         "insecure-form-action",
         "outdated-cms",
     ):
-        assert run.check_coverage[check] == CheckAssessment(1, "skipped", "missing_observation")
+        assert run.check_coverage[check] == CheckAssessment(
+            _EXPECTED_REVISED_CHECKS.get(check, 1), "skipped", "missing_observation"
+        )
         assert check not in by_id(run)
 
 
@@ -1560,7 +1562,9 @@ def test_new_page_parse_failure_precedes_truncation(monkeypatch):
     monkeypatch.setattr(page._PageParser, "feed", fail)
     run = page_run("<p>example</p>", truncated=True)
     for check in ("missing-sri", "insecure-form-action", "outdated-cms"):
-        assert run.check_coverage[check] == CheckAssessment(1, "error", "parse_error")
+        assert run.check_coverage[check] == CheckAssessment(
+            _EXPECTED_REVISED_CHECKS.get(check, 1), "error", "parse_error"
+        )
     assert run.check_coverage["mixed-content-static"].reason == "truncated_body"
 
 
@@ -1574,6 +1578,14 @@ def test_new_page_parse_failure_precedes_truncation(monkeypatch):
         (("WordPress 5.8.20",), 91, "stale_cms_table"),
         (("WordPress 5.8.20",), -1, "stale_cms_table"),
         (("Drupal 7",), 365, "end of life"),
+        (("Drupal 7 (http://drupal.org)",), 365, "end of life"),
+        (("Drupal 7 (https://www.drupal.org)",), 365, "end of life"),
+        (("Drupal 7 (http://drupal.org.example)",), 0, "cms_version_unassessed"),
+        (("Drupal 7 (http://drupal.org) beta",), 0, "cms_version_unassessed"),
+        (("Joomla! 3 - Open Source Content Management",), 365, "end of life"),
+        (("Joomla! - Open Source Content Management",), 0, "cms_version_unassessed"),
+        (("Joomla! 3 (http://drupal.org)",), 0, "cms_version_unassessed"),
+        (("WordPress 5.8 - Open Source Content Management",), 0, "cms_version_unassessed"),
         (("Drupal 7.0",), -1, "stale_cms_table"),
         (("Drupal 7.0",), 365, "end of life"),
         (("Joomla 3.10", " jOoMlA! 3.10 "), 365, "end of life"),
@@ -1599,7 +1611,7 @@ def test_cms_declarations_and_freshness(generators, days, expected):
     run = page_run(body, date=SCAN_DAY + timedelta(days=days))
     check = "outdated-cms"
     if expected in {"outdated", "end of life", "reference"}:
-        assert run.check_coverage[check] == CheckAssessment(1, "assessed")
+        assert run.check_coverage[check] == CheckAssessment(2, "assessed")
         if expected == "reference":
             assert check not in by_id(run)
         else:
@@ -1610,7 +1622,7 @@ def test_cms_declarations_and_freshness(generators, days, expected):
                 in finding.evidence
             )
     else:
-        assert run.check_coverage[check] == CheckAssessment(1, "skipped", expected)
+        assert run.check_coverage[check] == CheckAssessment(2, "skipped", expected)
         assert check not in by_id(run)
 
 
@@ -1648,10 +1660,10 @@ def test_caa_uses_host_scoped_observation(state, values, errors, expected):
     assert (
         run.check_coverage[check]
         == {
-            "finding": CheckAssessment(1, "assessed"),
-            "assessed": CheckAssessment(1, "assessed"),
-            "missing_observation": CheckAssessment(1, "skipped", "missing_observation"),
-            "dns_error": CheckAssessment(1, "error", "dns_error"),
+            "finding": CheckAssessment(2, "assessed"),
+            "assessed": CheckAssessment(2, "assessed"),
+            "missing_observation": CheckAssessment(2, "skipped", "missing_observation"),
+            "dns_error": CheckAssessment(2, "error", "dns_error"),
         }[expected]
     )
 
@@ -1757,10 +1769,12 @@ def test_new_https_only_checks_skip_plain_http_but_cms_remains_assessable():
         assert run.check_coverage[check] == CheckAssessment(1, "skipped", "non_https")
 
 
-def test_wave_one_predicates_all_start_at_revision_one():
-    assert {check: registry.ACTIVE_REVISIONS[check] for check in WAVE_ONE_IDS} == dict.fromkeys(
-        WAVE_ONE_IDS, 1
-    )
+def test_wave_one_predicate_revisions():
+    assert {check: registry.ACTIVE_REVISIONS[check] for check in WAVE_ONE_IDS} == {
+        **dict.fromkeys(WAVE_ONE_IDS, 1),
+        "missing-caa": 2,
+        "outdated-cms": 2,
+    }
     assert not WAVE_ONE_IDS.intersection(registry.LEGACY_V01_REVISIONS)
 
 
@@ -1847,3 +1861,76 @@ def test_unclassified_https_failure_without_handshake_keeps_http_fallback():
     snap = snapshot(https=failed, http_probe=HTTP_FALLBACK, tls=None)
     assert snap.homepage_response is HTTP_FALLBACK
     assert "https-unavailable" in by_id(evaluate_checks(snap))
+
+
+@pytest.mark.parametrize(
+    ("product", "version", "tag"),
+    [
+        ("Drupal", (10,), "Drupal 10 (https://www.drupal.org)"),
+        ("Joomla", (1, 5), "Joomla! 1.5 - Open Source Content Management"),
+    ],
+)
+def test_stock_generator_matches_exact_table_row(product, version, tag):
+    from fairwarn.checks.cms import CmsRow, CmsTable, match_cms
+
+    row = CmsRow(product, version, "reference", "https://example.com/")
+    table = CmsTable(SCAN_DAY, (row,))
+    assert match_cms([tag], table, SCAN_DAY) == (row, None)
+    assert match_cms([tag + " extra"], table, SCAN_DAY) == (None, "cms_version_unassessed")
+
+
+@pytest.mark.parametrize(
+    ("labels", "result", "expected_names"),
+    [
+        ("www.", "example.com", ("www.example.com", "example.com")),
+        ("www.", "www.example.com", ("www.example.com",)),
+        ("www.", "empty", ("www.example.com", "example.com")),
+        ("www.", "nxdomain", ("www.example.com", "example.com")),
+        ("www.shop.", "error", ("www.shop.example.com", "shop.example.com")),
+        ("www.shop.", "shop.example.com", ("www.shop.example.com", "shop.example.com")),
+        ("", "empty", ("example.com",)),
+    ],
+)
+def test_caa_parent_lookup(labels, result, expected_names):
+    from types import SimpleNamespace
+
+    import dns.resolver
+
+    from fairwarn.collector.dns_client import query_dns
+
+    calls = []
+
+    def resolve(name, kind, **kwargs):
+        if kind == "CAA":
+            calls.append(name)
+            if name == result:
+                return [SimpleNamespace(to_text=lambda: '0 issue "ca.example"')]
+            if result == "error" and len(calls) == 2:
+                raise dns.exception.Timeout
+            if result == "nxdomain":
+                raise dns.resolver.NXDOMAIN
+        raise dns.resolver.NoAnswer
+
+    host = labels + "example.com"
+    records = query_dns(
+        host,
+        "example.com",
+        resolver_factory=lambda: SimpleNamespace(resolve=resolve, use_edns=lambda **kw: None),
+    )
+    assert tuple(calls) == records.caa_query_names == expected_names
+    assert records.caa_limit == "example.com"
+    run = evaluate_checks(snapshot(host=host, dns=records))
+    check = "missing-caa"
+    if result in ("empty", "nxdomain"):
+        assert (
+            by_id(run)[check].evidence == f"No CAA answer for {', '.join(expected_names)}. "
+            "Lookup stopped at the registrable domain (example.com)."
+        )
+    else:
+        assert check not in by_id(run)
+        if result == "error":
+            assert run.check_coverage[check] == CheckAssessment(2, "error", "dns_error")
+        else:
+            assert records.caa_source == result
+            assert records.caa == ('0 issue "ca.example"',)
+            assert run.check_coverage[check] == CheckAssessment(2, "assessed")

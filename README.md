@@ -123,8 +123,13 @@ Fairwarn runs **27 deterministic checks** across four areas. Every report tracks
 | :--- | :--- |
 | **TLS & HTTPS** | HTTPS availability, HTTP-to-HTTPS redirect, weak TLS versions, expired / expiring / mismatched / untrusted certificates |
 | **Headers & Cookies** | HSTS presence & `max-age`, CSP, framing protection (`frame-ancestors` / `X-Frame-Options`), `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, insecure cookie flags (`Secure` / `HttpOnly`), server version header leaks |
-| **DNS & Email Auth** | SPF presence & validity, DMARC presence & policy strength, host-scoped `CAA`, registrable-domain `DNSKEY` (DNSSEC) |
+| **DNS & Email Auth** | SPF presence & validity, DMARC presence & policy strength, `CAA` from host through registrable domain, registrable-domain `DNSKEY` (DNSSEC) |
 | **Homepage & Assets** | Mixed static content, third-party scripts/stylesheets missing Subresource Integrity (SRI), insecure `http://` form actions on HTTPS pages, CMS version exposure, offline outdated/EOL CMS check |
+
+CAA lookups stop at the first answer or error. Each empty response adds one
+parent query at most, up to and including the registrable domain, within the
+same DNS timeout. The CMS check accepts stock Drupal and Joomla generator
+suffixes and still requires an exact version in the bundled table.
 
 ## Custom check packs
 

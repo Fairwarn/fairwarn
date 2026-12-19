@@ -59,12 +59,12 @@ CHECK_REVISIONS: dict[str, int] = {
     "invalid-spf": 1,
     "missing-dmarc": 1,
     "weak-dmarc": 1,
-    "missing-caa": 1,
+    "missing-caa": 2,
     "missing-dnssec": 1,
     "missing-permissions-policy": 1,
     "missing-sri": 1,
     "insecure-form-action": 1,
-    "outdated-cms": 1,
+    "outdated-cms": 2,
 }
 ACTIVE_REVISIONS: Mapping[str, int] = MappingProxyType(CHECK_REVISIONS)
 

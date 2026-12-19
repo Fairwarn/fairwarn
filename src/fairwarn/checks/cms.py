@@ -131,6 +131,10 @@ def match_cms(
         product = products.get(name.casefold())
         if product is None:
             continue
+        if product == "Drupal":
+            version = re.sub(r" \(https?://(?:www\.)?drupal\.org\)\Z", "", version)
+        elif product == "Joomla":
+            version = version.removesuffix(" - Open Source Content Management")
         if separator.strip(" \t") or not re.fullmatch(_VERSION, version):
             return None, "cms_version_unassessed"
         declarations.add((product, tuple(int(part) for part in version.split("."))))

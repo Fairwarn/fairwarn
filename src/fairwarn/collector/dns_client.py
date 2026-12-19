@@ -79,7 +79,16 @@ def query_dns(
     aaaa, _ = query(host, "AAAA", "aaaa")
     mx, _ = query(host, "MX", "mx")
     txt, _ = query(host, "TXT", "txt")
+    caa_names = [host]
     caa, caa_state = query(host, "CAA", "caa")
+    while (
+        caa_state in ("nodata", "nxdomain")
+        and apex_domain is not None
+        and caa_names[-1].endswith("." + apex_domain)
+    ):
+        parent = caa_names[-1].split(".", 1)[1]
+        caa_names.append(parent)
+        caa, caa_state = query(parent, "CAA", "caa")
     apex_txt: tuple[str, ...] = ()
     dmarc_txt: tuple[str, ...] = ()
     if apex_domain == host:
@@ -94,5 +103,17 @@ def query_dns(
     if dnskey_name is not None:
         dnskey, dnskey_state = query(f"{dnskey_name}.", "DNSKEY", "dnskey")
     return DnsRecords(
-        a, aaaa, mx, txt, apex_txt, caa, dmarc_txt, tuple(errors), caa_state, dnskey, dnskey_state
+        a,
+        aaaa,
+        mx,
+        txt,
+        apex_txt,
+        caa,
+        dmarc_txt,
+        tuple(errors),
+        caa_state,
+        dnskey,
+        dnskey_state,
+        tuple(caa_names),
+        apex_domain,
     )
