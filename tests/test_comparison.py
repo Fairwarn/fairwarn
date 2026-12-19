@@ -516,10 +516,10 @@ def test_untrusted_certificate_does_not_block_an_expiry_fix():
     ("absence", "reason"),
     [
         ({}, "missing_coverage"),
-        ({"outdated-cms": CheckAssessment(2, "assessed")}, "revision_mismatch"),
-        ({"outdated-cms": CheckAssessment(1, "skipped", "stale_cms_table")}, "stale_cms_table"),
+        ({"outdated-cms": CheckAssessment(1, "assessed")}, "revision_mismatch"),
+        ({"outdated-cms": CheckAssessment(2, "skipped", "stale_cms_table")}, "stale_cms_table"),
         (
-            {"outdated-cms": CheckAssessment(1, "skipped", "cms_version_unassessed")},
+            {"outdated-cms": CheckAssessment(2, "skipped", "cms_version_unassessed")},
             "cms_version_unassessed",
         ),
         (None, "legacy"),
@@ -527,7 +527,7 @@ def test_untrusted_certificate_does_not_block_an_expiry_fix():
 )
 def test_wave_one_missing_or_incompatible_coverage_blocks_new_and_fixed_claims(absence, reason):
     present = make_report(
-        (finding("outdated-cms"),), {"outdated-cms": CheckAssessment(1, "assessed")}
+        (finding("outdated-cms"),), {"outdated-cms": CheckAssessment(2, "assessed")}
     )
     absent = make_report(coverage=absence)
     for before, after, finding_side, absence_side in (

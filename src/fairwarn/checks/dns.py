@@ -20,9 +20,20 @@ def evaluate_dns(
             entry = CheckAssessment(1, "error", "dns_error")
         elif query_name is None:
             entry = CheckAssessment(1, "skipped", "no_apex")
-        elif state == "nodata":
+        elif state == "nodata" or (
+            key == "caa"
+            and state == "nxdomain"
+            and records.caa_query_names
+            and records.caa_query_names[-1] == records.caa_limit
+        ):
             entry = CheckAssessment(1, "assessed")
             evidence = f"{kind} query for {query_name} returned no {kind} answer."
+            if key == "caa" and records.caa_limit:
+                names = ", ".join(records.caa_query_names)
+                evidence = (
+                    f"No CAA answer for {names}. "
+                    f"Lookup stopped at the registrable domain ({records.caa_limit})."
+                )
             findings.append(make_finding(catalog[check_id], "confirmed", evidence))
         elif values and (state == "answer" or (key == "caa" and state is None)):
             entry = CheckAssessment(1, "assessed")

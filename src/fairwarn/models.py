@@ -123,6 +123,12 @@ class DnsRecords:
     caa_state: DnsAnswerState | None = None
     dnskey: tuple[str, ...] = ()
     dnskey_state: DnsAnswerState | None = None
+    caa_query_names: tuple[str, ...] = ()
+    caa_limit: str | None = None
+
+    @property
+    def caa_source(self) -> str | None:
+        return self.caa_query_names[-1] if self.caa and self.caa_query_names else None
 
 
 @dataclass(frozen=True)

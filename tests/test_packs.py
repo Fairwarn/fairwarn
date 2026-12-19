@@ -1373,8 +1373,16 @@ def test_builtin_only_json_omits_source_and_packs(tmp_path):
     rendered = render_json(report)
     assert '"source"' not in rendered
     assert '"packs"' not in rendered
-    # SHA-256 of this fixture rendered at b6a8da6.
-    golden = render_json(replace(report, fairwarn_version="0.3.1"))
+    current = replace(report, fairwarn_version="0.3.1")
+    assert hashlib.sha256(render_json(current).encode()).hexdigest() == (
+        "63826b248b1a86ee72e890c37b9a3844e123de1ef29d7b1c850874edaa3182af"
+    )
+    # Replay the b6a8da6 fixture with its original check revisions.
+    coverage = dict(current.check_coverage)
+    for check in ("missing-caa", "outdated-cms"):
+        assert coverage[check].revision == 2
+        coverage[check] = replace(coverage[check], revision=1)
+    golden = render_json(replace(current, check_coverage=coverage))
     assert (
         hashlib.sha256(golden.encode()).hexdigest()
         == "d578d82b5b5b2ebf14163f109d9c4f944300df7043a356d1f206c6e5ea7383ab"

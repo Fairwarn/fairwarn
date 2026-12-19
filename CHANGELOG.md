@@ -16,10 +16,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- When comparing an older report with a new scan, `fairwarn diff` marks a `missing-caa` or `outdated-cms` finding that disappeared as "Could not verify" instead of "Fixed". If both reports have the finding, it stays "Remaining". Both cases give `revision_mismatch` as the reason.
 - GitHub Actions now use pinned commit SHAs and per-job permissions. CI checks each pull request commit for an author sign-off.
 
 ### Fixed
 
+- Recognize stock Drupal and Joomla generator suffixes and check parent CAA records through the registrable domain. Both checks move to revision 2.
 - If the HTTPS request times out after a successful TLS handshake, homepage checks now report the read error even if the HTTP probe gets a 403.
 - An HTTPS read timeout after a successful TLS handshake now leaves homepage checks incomplete instead of reporting HTTPS as unavailable and falling back to HTTP.
 - HTML and PDF reports show the pack's check name for incomplete checks. Saved-report diffs show the check ID once.

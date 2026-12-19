@@ -130,7 +130,7 @@ def test_takeaway_branches_and_quote_coverage():
 @pytest.mark.parametrize(
     ("check_id", "title"),
     [
-        ("missing-caa", "No CAA answer for the queried host"),
+        ("missing-caa", "No CAA records from the host through the registrable domain"),
         ("missing-dnssec", "No DNSKEY answer for the queried name"),
     ],
 )
