@@ -8,6 +8,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A [public roadmap](ROADMAP.md) for upcoming work.
+
 - Versioned core and PDF container images on GHCR for Linux on amd64 and arm64.
 
 - Contribution guidelines, issue forms and a pull request checklist.
