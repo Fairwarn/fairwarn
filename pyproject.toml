@@ -44,7 +44,7 @@ dev = [
     "build==1.6.1",
     "hatchling==1.33.0",
     "mypy==2.5.0",
-    "types-PyYAML==6.0.12.20261216",
+    "types-PyYAML==6.0.12.20261220",
 ]
 
 [project.scripts]
