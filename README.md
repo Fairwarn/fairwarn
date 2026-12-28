@@ -29,6 +29,8 @@
 
 </div>
 
+> **Part of the [Fairwarn](https://github.com/Fairwarn) suite:** `fairwarn` is stable at `v0.4.0`. For zero-public-port, Tailscale-only VPS hardening, see the flagship CLI [**Fairtail**](https://github.com/Fairwarn/fairtail) (MIT).
+
 ---
 
 <picture>
